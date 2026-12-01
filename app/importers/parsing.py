@@ -69,11 +69,15 @@ US_STATES = {
 # Post-nominal credentials to strip from a name line / detect profession from.
 CREDENTIALS = [
     "MD", "DO", "MBBS", "MBChB", "DMD", "DDS", "DPM", "DPT", "PharmD", "PsyD",
-    "PhD", "MPH", "MSc", "MS", "MBA", "MCSD", "MHA", "MFA", "BFA", "BA", "BS",
-    "RN", "BSN", "MSN", "NP",
-    "FNP", "DNP", "PA", "PA-C", "FACP", "FAAP", "FACS", "FACC", "FAAD",
+    "PhD", "MPH", "MSc", "MS", "MBA", "MHA", "MFA", "BFA", "BA", "BS",
+    "RN", "BSN", "MSN", "NP", "CRNA", "CNM", "LPN", "LVN", "CNA",
+    "PT", "OT", "OD", "DC", "ATC", "RPh", "EdD",
+    "FNP", "DNP", "PA", "PA-C", "FACP", "FAAP", "FACS", "FACC", "FAAD", "FAGD",
     "FACRO", "FASN", "FCAAAI", "FCAAI",
     "FAAAAI", "FACAAI", "MSCR", "FACE", "I", "II", "III", "IV",
+    # Technology certifications can appear after a person's name in a mixed
+    # resume archive. They are not surnames or healthcare credentials.
+    "MCP", "MCSD", "MCSE", "MCSA",
 ]
 PROFESSION_FROM_CRED = ["DO", "MD", "MBBS", "MBChB", "DPM", "DMD", "DDS", "PharmD",
                         "DPT", "DNP", "NP", "PA", "RN"]
@@ -161,6 +165,7 @@ JUNK_NAME_WORDS = {
     "department", "unit", "team", "group",
     # credentials that leak in as a name token
     "adn", "bsn", "msn", "dnp", "aprn", "faan", "mba", "mph", "phd",
+    "mcp", "mcsd", "mcse", "mcsa",
     # placeholders the importers emit when they cannot find a name
     "not", "found", "nil", "blank", "empty", "tbd", "missing", "undefined",
     # résumé section headings that get read as the name line
@@ -222,6 +227,14 @@ def is_real_name(first, last) -> bool:
         if len(w) >= 12 and any(sub in w for sub in _JUNK_SUBSTRINGS):
             return False                    # long run-on that embeds a junk word
     return True
+
+
+def has_usable_directory_name(first, last, job_category=None) -> bool:
+    """Apply person-name rules only to people, not named organizations."""
+    if job_category in {"Facilities & Organizations", "Medical Equipment & Supplies"}:
+        name = " ".join(str(part or "").strip() for part in (first, last)).strip()
+        return bool(re.search(r"[A-Za-z]", name))
+    return is_real_name(first, last)
 
 
 def classify_provider(profession_type=None, specialty=None,
@@ -474,6 +487,10 @@ def _bad_name(first: str | None, last: str | None) -> bool:
     joined = f"{first_text} {last_text}".strip().lower()
     if not first_text or not last_text:
         return True
+    if first_text.lower().strip(".") in {"dr", "mr", "mrs", "ms", "miss"}:
+        return True
+    if last_text.lower().strip(".") in {"llc", "inc", "corp", "pharmacy", "clinic"}:
+        return True
     if any(ch.isdigit() for ch in joined):
         return True
     if joined in {"unknown candidate", "unknown provider", "new member"}:
@@ -544,7 +561,9 @@ def _line_tokens_for_name(line: str) -> list[str]:
         if letters.isalpha():
             tokens.append(token)
     cred_upper = {c.upper().replace(".", "") for c in CREDENTIALS}
-    return [t for t in tokens if t.upper().replace(".", "") not in cred_upper]
+    non_name = {"DR", "MR", "MRS", "MS", "MISS", "JR", "SR", "IL", "LLC", "INC", "CORP",
+                "PHARMACY", "CLINIC"}
+    return [t for t in tokens if t.upper().replace(".", "") not in cred_upper | non_name]
 
 
 def _candidate_name_from_line(line: str) -> tuple[str, str] | None:
@@ -577,13 +596,33 @@ def _extract_profession(text: str, fallback: str | None = None) -> str | None:
     profession = _clean_profession(fallback)
     if profession:
         return profession
-    header = "\n".join(text.splitlines()[:18])
-    for code in ("CRNA", "CNM", "PA-C", "PharmD", "LPN", "LVN", "CNA", "RN", "NP", "PA",
-                 "RT", "PT", "OT", "MD", "DO", "MBBS"):
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    header = "\n".join(lines[:18])
+    # MD and DO are degrees. A state abbreviation (Baltimore, MD) or the
+    # phrase "physician assistant" is not evidence that the person holds one.
+    first_line = lines[0] if lines else ""
+    first_line_tokens = re.findall(r"[A-Za-z][A-Za-z.'-]*", first_line)
+    for code, pattern in (("DMD", r"D\.?M\.?D\.?"),
+                          ("DDS", r"D\.?D\.?S\.?"),
+                          ("DPM", r"D\.?P\.?M\.?"),
+                          ("OD", r"O\.?D\.?"),
+                          ("MD", r"M\.?D\.?"), ("DO", r"D\.?O\.?"),
+                          ("MBBS", r"MBBS")):
+        if ((len(first_line_tokens) >= 3 and
+             re.search(rf"(?<![A-Za-z.]){pattern}(?![A-Za-z])", first_line[3:], re.I))
+                or re.search(rf"(?im)^\s*credential\s*:\s*{pattern}(?![A-Za-z])", header)):
+            return code
+    for code in ("CRNA", "CNM", "PA-C", "PharmD", "LPN", "LVN", "CNA", "RN", "NP",
+                 "RT", "PT", "OT"):
         if re.search(rf"\b{re.escape(code)}\b", header, re.IGNORECASE):
             return "PharmD" if code.lower() == "pharmd" else code.upper()
     tl = " " + text.lower() + " "
-    detected = _detect(tl, PROFESSIONS)
+    detected = _detect(tl, {key: value for key, value in PROFESSIONS.items()
+                            if key not in {"MD", "PharmD"}})
+    if not detected and re.search(r"\bpharmacist\b", header, re.I):
+        return "Pharmacist"
+    if not detected and re.search(r"\bphysician\b(?!\s+assistant)", header, re.I):
+        return "Physician"
     return _clean_profession(detected)
 
 
@@ -708,13 +747,16 @@ def _strip_credentials(name_line: str) -> tuple[str, str, str | None]:
     tokens = [t for t in re.split(r"\s+", cleaned) if t]
     profession = None
     for cred in PROFESSION_FROM_CRED:
-        if any(t.upper().strip(".") == cred for t in tokens):
+        if any(re.sub(r"[^A-Z0-9]", "", t.upper()) == cred.upper() for t in tokens):
             profession = cred
             break
     cred_upper = {c.upper() for c in CREDENTIALS}
+    non_name = {"DR", "MR", "MRS", "MS", "MISS", "JR", "SR", "IL", "LLC", "INC", "CORP",
+                "PHARMACY", "CLINIC"}
     name_tokens = [
         t for t in tokens
-        if t.upper().strip(".") not in cred_upper and "(" not in t and ")" not in t
+        if re.sub(r"[^A-Z0-9]", "", t.upper()) not in cred_upper | non_name
+        and "(" not in t and ")" not in t
     ]
     if not name_tokens:
         name_tokens = tokens
@@ -727,6 +769,7 @@ def _looks_structured(lines: list[str]) -> bool:
     head = "\n".join(lines[:6]).lower()
     return ("certifications & licensure" in "\n".join(lines).lower()
             or "education & training" in head
+            or "provider information" in head
             or bool(lines and LOCATION_RE.search(lines[1] if len(lines) > 1 else "")))
 
 
@@ -781,7 +824,7 @@ def parse_structured(text: str, path: Path) -> dict:
                     break
             licenses.append({
                 "state_code": st,
-                "license_type": profession or "MD",
+                "license_type": profession or "Medical License",
                 "expiry_year": expiry_year,
             })
     if state_code is None and licenses:
@@ -808,7 +851,7 @@ def parse_structured(text: str, path: Path) -> dict:
             break
     bio = " · ".join(bio_parts) or None
 
-    prof = profession or "MD"
+    prof = profession
     fields = {
         "first_name": first,
         "last_name": last,
@@ -843,7 +886,7 @@ def parse_resume(text: str, path: Path) -> dict:
     years_m = YEARS_RE.search(text)
     npi_m = NPI_RE.search(text)
 
-    profession = _detect(tl, PROFESSIONS)
+    profession = _extract_profession(text)
     if profession is None:
         # Fallback: a standalone credential token (e.g. "...Department RN").
         for code in ("CRNA", "CNM", "PharmD", "LPN", "CNA", "RN", "NP", "PA",
