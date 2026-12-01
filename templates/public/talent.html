@@ -2,39 +2,26 @@
 {% block title %}Talent{% endblock %}
 {% block content %}
 <div class="container mt2">
-  <h2>Healthcare professionals</h2>
-  <div class="app-grid">
-    <aside>
-      <div class="panel">
-        <form hx-get="/app/talent" hx-target="#talent-results" hx-trigger="change, keyup delay:400ms from:[name=q]" hx-push-url="true">
-          <div class="field">
-            <label class="label">Search</label>
-            <input class="input" name="q" value="{{ f.q }}" placeholder="name, specialty">
-          </div>
-          <div class="field">
-            <label class="label">Specialty</label>
-            <select class="select" name="specialty">
-              <option value="">All</option>
-              {% for s in specialties %}<option value="{{ s }}" {% if f.specialty==s %}selected{% endif %}>{{ s }}</option>{% endfor %}
-            </select>
-          </div>
-          <div class="row" style="gap:8px">
-            <div class="field" style="flex:1">
-              <label class="label">Profession</label>
-              <input class="input" name="profession" value="{{ f.profession }}" placeholder="MD, RN">
-            </div>
-            <div class="field" style="flex:1">
-              <label class="label">State</label>
-              <input class="input" name="state" value="{{ f.state }}" maxlength="2" placeholder="NC">
-            </div>
-          </div>
-          <a class="btn btn-ghost btn-sm btn-block" href="/app/talent">Reset</a>
-        </form>
-      </div>
-    </aside>
-    <div>
-      <div id="talent-results">{% include "public/_talent_results.html" %}</div>
+  <div class="directory-page-heading"><div><p class="eyebrow">MEDHUNT TALENT</p><h1>Find healthcare professionals</h1><p class="muted">Search by name or clinical focus and refine by credentials and location.</p></div></div>
+  <form class="indeed-directory-form" hx-get="/app/talent" hx-target="#talent-results"
+        hx-trigger="change, submit, keyup delay:400ms from:[name=q], keyup delay:400ms from:[name=profession]" hx-push-url="true">
+    <div class="indeed-searchbar">
+      <label class="indeed-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Name or specialty</span><input class="input" name="q" value="{{ f.q }}" placeholder="Name, specialty, or skill"></label>
+      <label class="indeed-searchfield indeed-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">State</span><input class="input" name="state" value="{{ f.state }}" maxlength="2" placeholder="State (e.g. TX)"></label>
+      <button class="btn btn-primary indeed-search-button" type="submit"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>Search talent</button>
     </div>
-  </div>
+    <div class="indeed-results-layout">
+      <aside class="panel indeed-filter-panel" aria-label="Talent filters">
+        <div class="indeed-filter-heading"><h2>Filters</h2><a class="btn btn-ghost btn-sm" href="/app/talent">Clear all</a></div>
+        <div class="field"><label class="label" for="talent-specialty">Specialty</label>
+          <select class="select" id="talent-specialty" name="specialty"><option value="">All specialties</option>
+            {% for s in specialties %}<option value="{{ s }}" {% if f.specialty==s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field"><label class="label" for="talent-profession">Credential / profession</label><input class="input" id="talent-profession" name="profession" value="{{ f.profession }}" placeholder="e.g. RN, MD"></div>
+      </aside>
+      <div class="indeed-results-column"><div id="talent-results">{% include "public/_talent_results.html" %}</div></div>
+    </div>
+  </form>
 </div>
 {% endblock %}

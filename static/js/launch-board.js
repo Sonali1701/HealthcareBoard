@@ -1465,7 +1465,7 @@
       '</div><div class="cell-sub">NPI ' + esc(p.npi) +
       '</div></div></div></td>' +
       '<td>' + (p.credential ? esc(p.credential) : '<span class="cell-none">—</span>') + '</td>' +
-      '<td>' + esc(p.specialty) + '</td>' +
+      '<td>' + (p.specialty ? esc(p.specialty) : '<span class="cell-none">Not listed</span>') + '</td>' +
       '<td><span class="badge">' + esc(p.taxonomy_code) + '</span></td>' +
       '<td>' + (loc ? esc(loc) : '<span class="cell-none">—</span>') + '</td>' +
       '<td><span class="badge">' + esc(p.status) + '</span></td>' +
@@ -4172,6 +4172,15 @@
       paintRadius();
       if (!z || z.length === 5) providerFilterChanged();
     }, 350));
+    $("#provider-search-action").onclick = () => {
+      S.provider.q = $("#provider-q").value.trim();
+      const z = $("#provider-zip").value.replace(/\D/g, "").slice(0, 5);
+      $("#provider-zip").value = z;
+      S.provider.zip = /^\d{5}$/.test(z) ? z : "";
+      radiusEl.disabled = !S.provider.zip;
+      paintRadius();
+      providerFilterChanged();
+    };
     $("#provider-state").onchange = () => {
       S.provider.state_code = $("#provider-state").value;
       providerFilterChanged();
@@ -4206,6 +4215,20 @@
         dataFiltersChanged();
       };
     });
+    $("#data-search-action").onclick = () => {
+      S.dataFilters.q = $("#data-q").value.trim();
+      const z = $("#data-zip").value.replace(/\D/g, "").slice(0, 5);
+      $("#data-zip").value = z;
+      S.dataFilters.zip_code = /^\d{5}$/.test(z) ? z : "";
+      const radius = $("#data-radius");
+      radius.disabled = !S.dataFilters.zip_code;
+      radius.closest(".radius-control").classList.toggle("is-disabled", !S.dataFilters.zip_code);
+      S.dataFilters.radius_mi = S.dataFilters.zip_code ? radius.value : "";
+      const q = S.dataFilters.q;
+      if (q && [...q].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 3
+          && !/^[A-Z][A-Z0-9+./-]{1,12}$/.test(q)) return;
+      dataFiltersChanged();
+    };
     $("#data-reset").onclick = () => {
       Object.keys(S.dataFilters).forEach(k => S.dataFilters[k] = "");
       ["q","category","specialty","state","zip","resume","contact","source"].forEach(k => $("#data-" + k).value = "");
@@ -4236,6 +4259,8 @@
       loadProviders();
       toast("Filters cleared.", {title: "Reset"});
     };
+    const saveProviderSearch = $("#provider-save-search");
+    if (saveProviderSearch) saveProviderSearch.onclick = saveCurrentSearch;
     document.body.addEventListener("click", e => {
       const apply = e.target.closest("[data-apply]"); if (apply) applyJob(apply.dataset.apply);
       const resume = e.target.closest("[data-resume]"); if (resume) viewResume(resume.dataset.resume);

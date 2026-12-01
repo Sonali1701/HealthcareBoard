@@ -7,12 +7,13 @@
     <h1>The job board built for healthcare professionals.</h1>
     <p>Find travel, staff, and per-diem roles — or source verified, licensed clinicians in minutes.</p>
     <form class="searchbar" action="/app/jobs" method="get">
-      <input class="input" name="q" placeholder="Search specialty, title, or skill…">
-      <select class="select" name="specialty" style="max-width:210px">
+      <label class="legacy-searchfield legacy-query"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Job title or skill</span><input class="input" name="q" placeholder="Job title, specialty, or skill"></label>
+      <label class="legacy-searchfield legacy-location"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">State</span><input class="input" name="state" maxlength="2" placeholder="State"></label>
+      <select class="select" name="specialty" aria-label="Specialty">
         <option value="">All specialties</option>
         {% for s in specialties %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
       </select>
-      <button class="btn btn-primary" type="submit"><i class="fas fa-magnifying-glass"></i> Search</button>
+      <button class="btn btn-primary" type="submit"><i class="fas fa-magnifying-glass"></i> Search jobs</button>
     </form>
   </div>
 </section>

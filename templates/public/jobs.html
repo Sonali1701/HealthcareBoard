@@ -2,49 +2,31 @@
 {% block title %}Find Jobs{% endblock %}
 {% block content %}
 <div class="container mt2">
-  <h2>Find your next role</h2>
-  <div class="app-grid">
-    <aside>
-      <div class="panel">
-        <form id="job-filters" hx-get="/app/jobs" hx-target="#job-results" hx-trigger="change, submit, keyup delay:400ms from:[name=q]"
-              hx-push-url="true">
-          <div class="field">
-            <label class="label">Search</label>
-            <input class="input" name="q" value="{{ f.q }}" placeholder="title or skill">
-          </div>
-          <div class="field">
-            <label class="label">Specialty</label>
-            <select class="select" name="specialty">
-              <option value="">All</option>
-              {% for s in specialties %}<option value="{{ s }}" {% if f.specialty==s %}selected{% endif %}>{{ s }}</option>{% endfor %}
-            </select>
-          </div>
-          <div class="field">
-            <label class="label">Job type</label>
-            <select class="select" name="job_type">
-              <option value="">All</option>
-              {% for t in job_types %}<option value="{{ t }}" {% if f.job_type==t %}selected{% endif %}>{{ t }}</option>{% endfor %}
-            </select>
-          </div>
-          <div class="row" style="gap:8px">
-            <div class="field" style="flex:1">
-              <label class="label">State</label>
-              <input class="input" name="state" value="{{ f.state }}" maxlength="2" placeholder="TX">
-            </div>
-            <div class="field" style="flex:1">
-              <label class="label">Min pay</label>
-              <input class="input" name="pay_min" value="{{ f.pay_min }}" type="number" placeholder="50">
-            </div>
-          </div>
-          <a class="btn btn-ghost btn-sm btn-block" href="/app/jobs">Reset</a>
-        </form>
-      </div>
-    </aside>
-    <div>
-      <div id="job-results">
-        {% include "public/_job_results.html" %}
-      </div>
+  <div class="directory-page-heading"><div><p class="eyebrow">MEDHUNT JOBS</p><h1>Find your next healthcare role</h1><p class="muted">Search openings by role and location, then narrow the results.</p></div></div>
+  <form id="job-filters" class="indeed-directory-form" hx-get="/app/jobs" hx-target="#job-results"
+        hx-trigger="change, submit, keyup delay:400ms from:[name=q], keyup delay:400ms from:[name=state]" hx-push-url="true">
+    <div class="indeed-searchbar">
+      <label class="indeed-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Job title or specialty</span><input class="input" name="q" value="{{ f.q }}" placeholder="Job title, specialty, or skill"></label>
+      <label class="indeed-searchfield indeed-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">State</span><input class="input" name="state" value="{{ f.state }}" maxlength="2" placeholder="State (e.g. TX)"></label>
+      <button class="btn btn-primary indeed-search-button" type="submit"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>Search jobs</button>
     </div>
-  </div>
+    <div class="indeed-results-layout">
+      <aside class="panel indeed-filter-panel" aria-label="Job filters">
+        <div class="indeed-filter-heading"><h2>Filters</h2><a class="btn btn-ghost btn-sm" href="/app/jobs">Clear all</a></div>
+        <div class="field"><label class="label" for="job-specialty">Specialty</label>
+          <select class="select" id="job-specialty" name="specialty"><option value="">All specialties</option>
+            {% for s in specialties %}<option value="{{ s }}" {% if f.specialty==s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field"><label class="label" for="job-type">Job type</label>
+          <select class="select" id="job-type" name="job_type"><option value="">All job types</option>
+            {% for t in job_types %}<option value="{{ t }}" {% if f.job_type==t %}selected{% endif %}>{{ t|replace('_',' ')|title }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field"><label class="label" for="job-pay-min">Minimum pay</label><input class="input" id="job-pay-min" name="pay_min" value="{{ f.pay_min }}" type="number" min="0" placeholder="Any pay"></div>
+      </aside>
+      <div class="indeed-results-column"><div id="job-results">{% include "public/_job_results.html" %}</div></div>
+    </div>
+  </form>
 </div>
 {% endblock %}

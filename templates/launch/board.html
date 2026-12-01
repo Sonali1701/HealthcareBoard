@@ -403,68 +403,78 @@
 
     <section id="page-providers" class="page">
       <div class="section-head"><div><h1>Providers</h1><p id="providers-count">Loading providers...</p></div></div>
-      <div class="filter-row provider-filters">
-        <input id="provider-q" class="input" placeholder="Search name, credential, NPI, specialty, city">
-        <select id="provider-specialty" class="input"><option value="">Any specialty</option></select>
-        <select id="provider-state" class="input"><option value="">Any state</option></select>
-        <input id="provider-zip" class="input" maxlength="5" inputmode="numeric" placeholder="ZIP code">
-        <div class="radius-control is-disabled" title="Distance from the ZIP code">
-          <div class="radius-label">
-            <span>Distance</span>
-            <strong><b id="radius-value">25</b> mi</strong>
+      <div class="directory-searchbar">
+        <label class="directory-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Search providers</span><input id="provider-q" placeholder="Specialty, name, credential, or NPI"></label>
+        <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="provider-zip" maxlength="5" inputmode="numeric" placeholder="ZIP code"></label>
+        <button class="btn primary directory-search-action" type="button" id="provider-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
+      </div>
+      <div class="directory-layout">
+        <aside class="directory-filter-panel" aria-label="Provider filters">
+          <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="search-reset" type="button">Clear all</button></div>
+          <label class="directory-filter"><span>Specialty</span><select id="provider-specialty" class="input"><option value="">Any specialty</option></select></label>
+          <label class="directory-filter"><span>State</span><select id="provider-state" class="input"><option value="">Any state</option></select></label>
+          <div class="radius-control is-disabled" title="Distance from the ZIP code">
+            <div class="radius-label"><span>Distance</span><strong><b id="radius-value">25</b> mi</strong></div>
+            <div class="radius-track"><span>5 mi</span><input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Provider distance in miles"><span>250 mi</span></div>
           </div>
-          <div class="radius-track">
-            <span>5 mi</span>
-            <input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Provider distance in miles">
-            <span>250 mi</span>
+          <p class="directory-source-note">Provider details and taxonomy come from the NPI Registry.</p>
+        </aside>
+        <div class="directory-results">
+          <div class="provider-results-toolbar">
+            <div><strong>Provider results</strong><span id="provider-bulk-count" class="muted"></span></div>
+            <button class="btn ghost small" id="provider-save-search" type="button"><i class="fas fa-bookmark"></i>Save search</button>
           </div>
+          <div class="saved-row directory-bulk-actions">
+            <button class="btn small hidden" id="provider-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button>
+            <button class="btn ghost small hidden" id="provider-bulk-clear">Clear selection</button>
+          </div>
+          <div id="provider-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite">
+            <span class="spinner sm"></span><strong>Updating providers…</strong><span>New results will appear here.</span>
+          </div>
+          <div class="table-wrap directory-table-wrap" id="providers-table-wrap">
+            <table class="table">
+              <thead><tr>
+                <th><input id="provider-select-all" type="checkbox" aria-label="Select all providers on this page"></th>
+                <th>Provider</th><th>Credential</th><th>Specialty</th>
+                <th>Taxonomy code</th><th>Location</th><th>NPI status</th><th>Contact</th>
+              </tr></thead>
+              <tbody id="providers-grid"></tbody>
+            </table>
+          </div>
+          <div id="providers-pager" class="pager"></div>
         </div>
       </div>
-      <div class="saved-row">
-        <button class="btn ghost small" id="search-reset"><i class="fas fa-rotate-left"></i>Reset filters</button>
-        <span class="muted">NPI Registry data · specialty and taxonomy shown as supplied by source</span>
-      </div>
-      <div id="provider-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite">
-        <span class="spinner sm"></span><strong>Updating providers…</strong><span>New results will appear here.</span>
-      </div>
-      <div class="provider-directory-bulk">
-        <span id="provider-bulk-count" class="muted"></span>
-        <button class="btn small hidden" id="provider-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button>
-        <button class="btn ghost small hidden" id="provider-bulk-clear">Clear selection</button>
-      </div>
-      <div class="table-wrap" id="providers-table-wrap">
-        <table class="table">
-          <thead><tr>
-            <th><input id="provider-select-all" type="checkbox" aria-label="Select all providers on this page"></th>
-            <th>Provider</th><th>Credential</th><th>Specialty</th>
-            <th>Taxonomy code</th><th>Location</th><th>NPI status</th><th>Contact</th>
-          </tr></thead>
-          <tbody id="providers-grid"></tbody>
-        </table>
-      </div>
-      <div id="providers-pager" class="pager"></div>
     </section>
 
     <section id="page-data" class="page">
       <div class="section-head"><div><h1>Data</h1><p id="data-count">Recovered candidate and license records</p></div></div>
-      <div class="filter-row data-filters">
-        <input id="data-q" class="input" placeholder="Search name, specialty, credential, NPI, city (3+ letters)" aria-label="Search data">
-        <select id="data-category" class="input" aria-label="Category"><option value="">Any category</option></select>
-        <select id="data-specialty" class="input" aria-label="Specialty"><option value="">Any specialty</option></select>
-        <select id="data-state" class="input" aria-label="State"><option value="">Any state</option></select>
-        <input id="data-zip" class="input" inputmode="numeric" maxlength="5" placeholder="ZIP code" aria-label="ZIP code">
-        <select id="data-resume" class="input" aria-label="Resume status"><option value="">Any resume status</option><option value="with">Has resume</option><option value="without">No resume</option></select>
-        <select id="data-contact" class="input" aria-label="Contact status"><option value="">Any contact status</option><option value="with">Contact on file</option><option value="without">No contact on file</option></select>
-        <select id="data-source" class="input" aria-label="Source"><option value="">All records</option><option value="profile">Candidate profiles</option><option value="license">License records</option></select>
-        <div class="radius-control is-disabled" title="Distance from ZIP code"><div class="radius-label"><span>Distance</span><strong><b id="data-radius-value">25</b> mi</strong></div><div class="radius-track"><span>5 mi</span><input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Data distance in miles"><span>250 mi</span></div></div>
+      <div class="directory-searchbar">
+        <label class="directory-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Search records</span><input id="data-q" placeholder="Search name, specialty, credential, NPI, or city" aria-label="Search data"></label>
+        <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="data-zip" inputmode="numeric" maxlength="5" placeholder="ZIP code" aria-label="ZIP code"></label>
+        <button class="btn primary directory-search-action" type="button" id="data-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
       </div>
-      <div class="saved-row"><button class="btn ghost small" id="data-reset"><i class="fas fa-rotate-left"></i>Reset filters</button><span class="muted">Recovered source records await individual review. Distance search includes records with a ZIP within the selected radius.</span></div>
-      <div id="data-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite"></div>
-      <div class="provider-directory-bulk"><span id="data-bulk-count" class="muted"></span><button class="btn small hidden" id="data-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button><button class="btn ghost small hidden" id="data-bulk-clear">Clear selection</button></div>
-      <div class="table-wrap"><table class="table"><thead><tr>
-        <th><input id="data-select-all" type="checkbox" aria-label="Select all data records on this page"></th><th>Name</th><th>Credential / profession</th><th>Specialty</th><th>Category</th><th>Location</th><th>Source</th><th>Resume</th><th>Contact</th>
-      </tr></thead><tbody id="data-grid"></tbody></table></div>
-      <div id="data-pager" class="pager"></div>
+      <div class="directory-layout">
+        <aside class="directory-filter-panel" aria-label="Candidate data filters">
+          <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="data-reset" type="button">Clear all</button></div>
+          <label class="directory-filter"><span>Category</span><select id="data-category" class="input" aria-label="Category"><option value="">Any category</option></select></label>
+          <label class="directory-filter"><span>Specialty</span><select id="data-specialty" class="input" aria-label="Specialty"><option value="">Any specialty</option></select></label>
+          <label class="directory-filter"><span>State</span><select id="data-state" class="input" aria-label="State"><option value="">Any state</option></select></label>
+          <label class="directory-filter"><span>Résumé</span><select id="data-resume" class="input" aria-label="Resume status"><option value="">Any résumé status</option><option value="with">Has résumé</option><option value="without">No résumé</option></select></label>
+          <label class="directory-filter"><span>Contact</span><select id="data-contact" class="input" aria-label="Contact status"><option value="">Any contact status</option><option value="with">Contact on file</option><option value="without">No contact on file</option></select></label>
+          <label class="directory-filter"><span>Record type</span><select id="data-source" class="input" aria-label="Source"><option value="">All records</option><option value="profile">Candidate profiles</option><option value="license">License records</option></select></label>
+          <div class="radius-control is-disabled" title="Distance from ZIP code"><div class="radius-label"><span>Distance</span><strong><b id="data-radius-value">25</b> mi</strong></div><div class="radius-track"><span>5 mi</span><input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Data distance in miles"><span>250 mi</span></div></div>
+          <p class="directory-source-note">Profile and license details come from their source records. Distance search uses ZIP-based matches.</p>
+        </aside>
+        <div class="directory-results">
+          <div class="provider-results-toolbar"><div><strong>Candidate results</strong><span id="data-bulk-count" class="muted"></span></div><span class="muted">Select rows to run contact lookup in bulk</span></div>
+          <div class="saved-row directory-bulk-actions"><button class="btn small hidden" id="data-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button><button class="btn ghost small hidden" id="data-bulk-clear">Clear selection</button></div>
+          <div id="data-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite"></div>
+          <div class="table-wrap directory-table-wrap"><table class="table"><thead><tr>
+            <th><input id="data-select-all" type="checkbox" aria-label="Select all data records on this page"></th><th>Name</th><th>Credential / profession</th><th>Specialty</th><th>Category</th><th>Location</th><th>Source</th><th>Resume</th><th>Contact</th>
+          </tr></thead><tbody id="data-grid"></tbody></table></div>
+          <div id="data-pager" class="pager"></div>
+        </div>
+      </div>
     </section>
 
     <section id="page-profile" class="page">
