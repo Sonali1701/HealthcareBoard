@@ -408,15 +408,18 @@
         <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="provider-zip" maxlength="5" inputmode="numeric" placeholder="ZIP code"></label>
         <button class="btn primary directory-search-action" type="button" id="provider-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
       </div>
+      <div class="directory-distance-bar" aria-label="Provider distance filter">
+        <div class="radius-control is-disabled" title="Distance from the ZIP code">
+          <div class="radius-label"><span>Distance from ZIP code</span><strong><b id="radius-value">25</b> mi</strong></div>
+          <div class="radius-track"><span>5 mi</span><input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Provider distance in miles"><span>250 mi</span></div>
+        </div>
+        <span class="directory-distance-hint" id="provider-radius-hint">Enter a ZIP code above to enable distance filtering.</span>
+      </div>
       <div class="directory-layout">
         <aside class="directory-filter-panel" aria-label="Provider filters">
           <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="search-reset" type="button">Clear all</button></div>
           <label class="directory-filter"><span>Specialty</span><select id="provider-specialty" class="input"><option value="">Any specialty</option></select></label>
           <label class="directory-filter"><span>State</span><select id="provider-state" class="input"><option value="">Any state</option></select></label>
-          <div class="radius-control is-disabled" title="Distance from the ZIP code">
-            <div class="radius-label"><span>Distance</span><strong><b id="radius-value">25</b> mi</strong></div>
-            <div class="radius-track"><span>5 mi</span><input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Provider distance in miles"><span>250 mi</span></div>
-          </div>
           <p class="directory-source-note">Provider details and taxonomy come from the NPI Registry.</p>
         </aside>
         <div class="directory-results">
@@ -453,6 +456,13 @@
         <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="data-zip" inputmode="numeric" maxlength="5" placeholder="ZIP code" aria-label="ZIP code"></label>
         <button class="btn primary directory-search-action" type="button" id="data-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
       </div>
+      <div class="directory-distance-bar" aria-label="Candidate data distance filter">
+        <div class="radius-control is-disabled" title="Distance from ZIP code">
+          <div class="radius-label"><span>Distance from ZIP code</span><strong><b id="data-radius-value">25</b> mi</strong></div>
+          <div class="radius-track"><span>5 mi</span><input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Data distance in miles"><span>250 mi</span></div>
+        </div>
+        <span class="directory-distance-hint" id="data-radius-hint">Enter a ZIP code above to enable distance filtering.</span>
+      </div>
       <div class="directory-layout">
         <aside class="directory-filter-panel" aria-label="Candidate data filters">
           <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="data-reset" type="button">Clear all</button></div>
@@ -462,7 +472,6 @@
           <label class="directory-filter"><span>Résumé</span><select id="data-resume" class="input" aria-label="Resume status"><option value="">Any résumé status</option><option value="with">Has résumé</option><option value="without">No résumé</option></select></label>
           <label class="directory-filter"><span>Contact</span><select id="data-contact" class="input" aria-label="Contact status"><option value="">Any contact status</option><option value="with">Contact on file</option><option value="without">No contact on file</option></select></label>
           <label class="directory-filter"><span>Record type</span><select id="data-source" class="input" aria-label="Source"><option value="">All records</option><option value="profile">Candidate profiles</option><option value="license">License records</option></select></label>
-          <div class="radius-control is-disabled" title="Distance from ZIP code"><div class="radius-label"><span>Distance</span><strong><b id="data-radius-value">25</b> mi</strong></div><div class="radius-track"><span>5 mi</span><input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Data distance in miles"><span>250 mi</span></div></div>
           <p class="directory-source-note">Profile and license details come from their source records. Distance search uses ZIP-based matches.</p>
         </aside>
         <div class="directory-results">

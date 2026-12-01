@@ -4157,6 +4157,10 @@
       radiusEl.style.background = "linear-gradient(90deg, var(--accent) " + pct + "%, var(--line) " + (100-pct) + "%)";
       const rv = $("#radius-value"); if (rv) rv.textContent = radiusEl.value;
       if (radiusControl) radiusControl.classList.toggle("is-disabled", radiusEl.disabled);
+      const hint = $("#provider-radius-hint");
+      if (hint) hint.textContent = radiusEl.disabled
+        ? "Enter a ZIP code above to enable distance filtering."
+        : "Radius is measured from the ZIP code above.";
     };
     paintRadius();
     radiusEl.addEventListener("input", paintRadius);
@@ -4181,6 +4185,16 @@
       paintRadius();
       providerFilterChanged();
     };
+    const paintDataRadius = () => {
+      const input = $("#data-radius");
+      const enabled = Boolean(S.dataFilters.zip_code);
+      input.disabled = !enabled;
+      input.closest(".radius-control").classList.toggle("is-disabled", !enabled);
+      const hint = $("#data-radius-hint");
+      if (hint) hint.textContent = enabled
+        ? "Radius is measured from the ZIP code above."
+        : "Enter a ZIP code above to enable distance filtering.";
+    };
     $("#provider-state").onchange = () => {
       S.provider.state_code = $("#provider-state").value;
       providerFilterChanged();
@@ -4191,8 +4205,7 @@
         if (key === "zip") el.value = el.value.replace(/\D/g, "").slice(0,5);
         S.dataFilters[key === "zip" ? "zip_code" : key] = key === "zip" && el.value.length !== 5 ? "" : el.value.trim();
         if (key === "zip") {
-          $("#data-radius").disabled = !S.dataFilters.zip_code;
-          $("#data-radius").closest(".radius-control").classList.toggle("is-disabled", !S.dataFilters.zip_code);
+          paintDataRadius();
           S.dataFilters.radius_mi = S.dataFilters.zip_code ? $("#data-radius").value : "";
         }
         if (key === "q" && el.value && [...el.value].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 3
@@ -4221,8 +4234,7 @@
       $("#data-zip").value = z;
       S.dataFilters.zip_code = /^\d{5}$/.test(z) ? z : "";
       const radius = $("#data-radius");
-      radius.disabled = !S.dataFilters.zip_code;
-      radius.closest(".radius-control").classList.toggle("is-disabled", !S.dataFilters.zip_code);
+      paintDataRadius();
       S.dataFilters.radius_mi = S.dataFilters.zip_code ? radius.value : "";
       const q = S.dataFilters.q;
       if (q && [...q].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 3
@@ -4234,7 +4246,7 @@
       ["q","category","specialty","state","zip","resume","contact","source"].forEach(k => $("#data-" + k).value = "");
       $("#data-radius").value = "25"; $("#data-radius").disabled = true;
       $("#data-radius-value").textContent = "25";
-      $("#data-radius").closest(".radius-control").classList.add("is-disabled");
+      paintDataRadius();
       dataFiltersChanged();
     };
     $("#data-select-all").onchange = e => {
