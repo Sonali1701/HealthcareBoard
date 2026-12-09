@@ -144,6 +144,13 @@ class TeamInviteAcceptanceTests(unittest.TestCase):
                 entity_id="member-event",
                 meta={"candidate_id": "candidate-2", "source": "vivian", "status": "not_found"},
             ),
+            AuditLog(
+                actor_user_id=self.invitee.user_id,
+                action=MEDHUNT_ATTEMPT_ACTION,
+                entity_type="medhunt_event",
+                entity_id="member-failed-event",
+                meta={"candidate_id": "candidate-3", "source": "vivian", "status": "failed"},
+            ),
         ])
         self.db.commit()
 
@@ -153,15 +160,20 @@ class TeamInviteAcceptanceTests(unittest.TestCase):
 
         self.assertEqual(report["scope"], "organization")
         self.assertEqual(report["summary"]["users"], 2)
-        self.assertEqual(report["summary"]["checks"], 2)
+        self.assertEqual(report["summary"]["checks"], 3)
+        self.assertEqual(report["summary"]["failed"], 1)
         self.assertEqual(report["summary"]["candidates_enriched"], 1)
         self.assertEqual({row["source"]: (row["checks"], row["enriched"])
                           for row in report["sources"]},
-                         {"indeed": (1, 1), "vivian": (1, 0)})
-        self.assertEqual(report["daily"][0]["checks"], 2)
+                         {"indeed": (1, 1), "vivian": (2, 0)})
+        self.assertEqual(report["daily"][0]["checks"], 3)
+        self.assertEqual(report["daily"][0]["failed"], 1)
         self.assertEqual(report["daily"][0]["users"], 2)
         self.assertEqual(report["daily"][0]["candidates_enriched"], 1)
-        self.assertEqual(report["activity_total"], 2)
+        self.assertEqual(report["activity_total"], 3)
+        invitee_activity = next(row for row in report["members"]
+                                if row["user_id"] == self.invitee.user_id)
+        self.assertEqual(invitee_activity["failed"], 1)
         self.assertEqual(len(report["member_options"]), 2)
 
         filtered = analytics.medhunt_extension_activity(
@@ -197,7 +209,7 @@ class TeamInviteAcceptanceTests(unittest.TestCase):
             self.owner, self.db, days=30, employer_id=self.org.employer_id,
             page=2, page_size=1,
         )
-        self.assertEqual(second_page["activity_total"], 2)
+        self.assertEqual(second_page["activity_total"], 3)
         self.assertEqual(len(second_page["activity"]), 1)
 
         with self.assertRaises(HTTPException) as denied:

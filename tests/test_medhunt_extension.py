@@ -438,6 +438,12 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
                 self.assertEqual(forbidden.exception.status_code, 404)
                 upstream.assert_called_once()
 
+        report = analytics.medhunt_extension_activity(self.user, self.db, days=30)
+        self.assertEqual(report["summary"]["checks"], 3)
+        self.assertEqual(report["summary"]["failed"], 1)
+        self.assertEqual(report["daily"][0]["failed"], 1)
+        self.assertEqual(report["members"][0]["failed"], 1)
+
     def test_org_device_scope_rejects_regular_recruiter(self):
         owner = User(email="owner@example.com", role=UserRole.recruiter,
                      status=UserStatus.active)

@@ -290,6 +290,7 @@ def medhunt_extension_activity(
     per_member: dict[str, dict] = {}
     source_counts: Counter[str] = Counter()
     source_checks: Counter[str] = Counter()
+    failed_requests = 0
     enriched_candidates: set[str] = set()
     daily: dict[str, dict] = {}
 
@@ -303,6 +304,7 @@ def medhunt_extension_activity(
             "email": account.email if account else None,
             "checks": 0,
             "enriched": 0,
+            "failed": 0,
             "candidates_enriched": set(),
             "last_used_at": None,
         }
@@ -317,7 +319,14 @@ def medhunt_extension_activity(
         event_source = str(meta.get("platform") or meta.get("source") or "Unknown").strip() or "Unknown"
         candidate_id = str(meta.get("candidate_id") or "").strip()
         enriched = event.action == MEDHUNT_ENRICHED_ACTION
+        event_status = str(meta.get("status") or "").strip().casefold()
+        failed = (not enriched and event_status in {
+            "failed", "failure", "error", "timeout", "timed_out",
+        })
         row["checks"] += 1
+        if failed:
+            row["failed"] += 1
+            failed_requests += 1
         source_checks[event_source] += 1
         if row["last_used_at"] is None:
             row["last_used_at"] = event.created_at
@@ -329,10 +338,12 @@ def medhunt_extension_activity(
                 enriched_candidates.add(candidate_id)
         day = event.created_at.date().isoformat()
         daily_row = daily.setdefault(day, {
-            "date": day, "checks": 0, "enrichments": 0,
+            "date": day, "checks": 0, "enrichments": 0, "failed": 0,
             "users": set(), "candidates_enriched": set(),
         })
         daily_row["checks"] += 1
+        if failed:
+            daily_row["failed"] += 1
         daily_row["users"].add(uid)
         if enriched:
             daily_row["enrichments"] += 1
@@ -350,6 +361,7 @@ def medhunt_extension_activity(
             "provider": meta.get("provider") or None,
             "status": meta.get("status") or ("success" if enriched else "attempted"),
             "enriched": enriched,
+            "failed": failed,
             "used_at": event.created_at,
         })
 
@@ -388,6 +400,7 @@ def medhunt_extension_activity(
             "checks": len(events),
             "enrichments": sum(1 for event in events
                                if event.action == MEDHUNT_ENRICHED_ACTION),
+            "failed": failed_requests,
             "candidates_enriched": len(enriched_candidates),
             "sms_sent": sum(1 for event in sms_events if event.action == "medhunt_sms_sent"),
             "sms_replies": sum(1 for event in sms_events if event.action == "medhunt_sms_received"),
