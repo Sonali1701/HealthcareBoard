@@ -174,7 +174,8 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
         detail = analytics.medhunt_extension_activity(self.user, self.db, days=30)
         self.assertEqual(detail["summary"]["users"], 1)
         self.assertEqual(detail["summary"]["candidates_enriched"], 1)
-        self.assertEqual(detail["sources"], [{"source": "npiprofile", "checks": 1, "enriched": 1}])
+        self.assertEqual(detail["sources"], [{"source": "npiprofile", "checks": 1,
+                                              "enriched": 1, "not_found": 0, "failed": 0}])
         self.assertEqual(detail["activity"][0]["candidate_id"], "42")
 
     @patch("app.services.medhunt_ceipal.upload_candidate", return_value={
@@ -414,7 +415,7 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
                      role=UserRole.recruiter, status=UserStatus.active)
         self.db.add(other)
         self.db.commit()
-        for status in ("found", "not_found", "failed"):
+        for status in ("found", "not_found", "failed", "unknown"):
             event_id = f"raw_{status}_12345678"
             extension.record_medhunt_enrichment(
                 extension.MedhuntEnrichmentEvent(
@@ -439,10 +440,19 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
                 upstream.assert_called_once()
 
         report = analytics.medhunt_extension_activity(self.user, self.db, days=30)
-        self.assertEqual(report["summary"]["checks"], 3)
-        self.assertEqual(report["summary"]["failed"], 1)
-        self.assertEqual(report["daily"][0]["failed"], 1)
-        self.assertEqual(report["members"][0]["failed"], 1)
+        self.assertEqual(report["summary"]["checks"], 4)
+        self.assertEqual(report["summary"]["enrichments"], 1)
+        self.assertEqual(report["summary"]["not_found"], 1)
+        self.assertEqual(report["summary"]["failed"], 2)
+        for row in (report["daily"][0], report["members"][0], report["sources"][0]):
+            success = row.get("enrichments", row.get("enriched"))
+            self.assertEqual(row["checks"], success + row["not_found"] + row["failed"])
+        for outcome, count in (("success", 1), ("not_found", 1), ("failed", 2)):
+            filtered = analytics.medhunt_extension_activity(
+                self.user, self.db, days=30, outcome=outcome,
+            )
+            self.assertEqual(filtered["summary"]["checks"], count)
+            self.assertEqual(filtered["activity_total"], count)
 
     def test_org_device_scope_rejects_regular_recruiter(self):
         owner = User(email="owner@example.com", role=UserRole.recruiter,

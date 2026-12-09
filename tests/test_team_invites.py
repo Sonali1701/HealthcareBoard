@@ -161,18 +161,24 @@ class TeamInviteAcceptanceTests(unittest.TestCase):
         self.assertEqual(report["scope"], "organization")
         self.assertEqual(report["summary"]["users"], 2)
         self.assertEqual(report["summary"]["checks"], 3)
+        self.assertEqual(report["summary"]["not_found"], 1)
         self.assertEqual(report["summary"]["failed"], 1)
+        self.assertEqual(report["summary"]["checks"],
+                         report["summary"]["enrichments"] +
+                         report["summary"]["not_found"] + report["summary"]["failed"])
         self.assertEqual(report["summary"]["candidates_enriched"], 1)
         self.assertEqual({row["source"]: (row["checks"], row["enriched"])
                           for row in report["sources"]},
                          {"indeed": (1, 1), "vivian": (2, 0)})
         self.assertEqual(report["daily"][0]["checks"], 3)
+        self.assertEqual(report["daily"][0]["not_found"], 1)
         self.assertEqual(report["daily"][0]["failed"], 1)
         self.assertEqual(report["daily"][0]["users"], 2)
         self.assertEqual(report["daily"][0]["candidates_enriched"], 1)
         self.assertEqual(report["activity_total"], 3)
         invitee_activity = next(row for row in report["members"]
                                 if row["user_id"] == self.invitee.user_id)
+        self.assertEqual(invitee_activity["not_found"], 1)
         self.assertEqual(invitee_activity["failed"], 1)
         self.assertEqual(len(report["member_options"]), 2)
 

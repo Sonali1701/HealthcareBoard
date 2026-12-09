@@ -5841,7 +5841,7 @@
     const platformOptions = (ext.platform_options || ext.source_options || []).map(s => option(s, s, current.platform)).join("");
     const providerOptions = (ext.provider_options || []).map(s => option(s, s, current.provider)).join("");
     const sourceBody = sources.length
-      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Platform</th><th>Checks</th><th>Enrichments</th><th>Success rate</th></tr></thead><tbody>${sources.map(s => `<tr><td>${esc(s.source)}</td><td>${Number(s.checks).toLocaleString()}</td><td>${Number(s.enriched).toLocaleString()}</td><td>${s.checks ? Math.round(100 * s.enriched / s.checks) : 0}%</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Platform</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Success rate</th></tr></thead><tbody>${sources.map(s => `<tr><td>${esc(s.source)}</td><td>${Number(s.checks).toLocaleString()}</td><td>${Number(s.enriched).toLocaleString()}</td><td>${Number(s.not_found || 0).toLocaleString()}</td><td>${Number(s.failed || 0).toLocaleString()}</td><td>${s.checks ? Math.round(100 * s.enriched / s.checks) : 0}%</td></tr>`).join("")}</tbody></table></div>`
       : emptyState("No source activity", "Sources appear after an extension check.", "fa-puzzle-piece");
     const pageCount = Math.max(1, Math.ceil((ext.activity_total || 0) / (ext.activity_page_size || 50)));
     return `<div class="an-section"><h2>MedHunt extension analytics</h2>
@@ -5854,25 +5854,26 @@
         ${ext.scope === "organization" ? `<label>Member<select class="input" data-extension-filter="member_id">${option("", "All members", current.member_id)}${memberOptions}</select></label>` : ""}
         <label>Platform<select class="input" data-extension-filter="platform">${option("", "All platforms", current.platform)}${platformOptions}</select></label>
         <label>Lookup provider<select class="input" data-extension-filter="provider">${option("", "All providers", current.provider)}${providerOptions}</select></label>
-        <label>Outcome<select class="input" data-extension-filter="outcome">${option("", "All outcomes", current.outcome)}${option("enriched", "Enriched", current.outcome)}${option("attempted", "Other attempts", current.outcome)}</select></label>
+        <label>Outcome<select class="input" data-extension-filter="outcome">${option("", "All outcomes", current.outcome)}${option("success", "Success", current.outcome)}${option("not_found", "Not found", current.outcome)}${option("failed", "Failed", current.outcome)}</select></label>
       </div>
       ${(current.date_from || current.date_to) ? `<p class="team-note">Select both UTC dates for an exact range. Clear both to return to the rolling period.</p>` : ""}
       <div class="an-grid">
         ${stat(ex.users || 0, "People who used it")}
-        ${stat(ex.checks || 0, "Extension checks")}
-        ${stat(ex.enrichments || 0, "Successful enrichments", "completed events", true)}
-        ${stat(ex.failed || 0, "Failed requests", "extension lookups that errored")}
-        ${stat(ex.candidates_enriched || 0, "Candidates enriched", "unique candidates", true)}
+        ${stat(ex.checks || 0, "Total lookups")}
+        ${stat(ex.enrichments || 0, "Success", "usable contact found", true)}
+        ${stat(ex.not_found || 0, "Not found", "no usable contact found")}
+        ${stat(ex.failed || 0, "Failed", "errors or unclear results")}
+        ${stat(ex.candidates_enriched || 0, "Unique candidates found", "successful lookups", true)}
         ${stat(ex.sms_sent || 0, "SMS sent", "period and member")}
         ${stat(ex.sms_replies || 0, "SMS replies", "period and member")}
         ${stat(ex.sms_assignments || 0, "Reply assignments", "period and member")}
       </div>
-      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active days</span></div>
-      ${days.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>People</th><th>Checks</th><th>Enrichments</th><th>Failed requests</th><th>Unique candidates</th></tr></thead><tbody>${days.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.users).toLocaleString()}</td><td>${Number(d.checks).toLocaleString()}</td><td>${Number(d.enrichments).toLocaleString()}</td><td>${Number(d.failed || 0).toLocaleString()}</td><td>${Number(d.candidates_enriched).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>`
+      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active days · Total = Success + Not found + Failed</span></div>
+      ${days.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>People</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th></tr></thead><tbody>${days.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.users).toLocaleString()}</td><td>${Number(d.checks).toLocaleString()}</td><td>${Number(d.enrichments).toLocaleString()}</td><td>${Number(d.not_found || 0).toLocaleString()}</td><td>${Number(d.failed || 0).toLocaleString()}</td><td>${Number(d.candidates_enriched).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>`
         : emptyState("No extension activity in this period", "Try a longer period or different filters.", "fa-calendar-days")}
       <div class="viz-grid extension-detail-grid">
-        ${vizCard("Platform activity", sourceBody, "checks and enrichments by platform")}
-        ${vizCard("User activity", members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Checks</th><th>Enrichments</th><th>Failed requests</th><th>Unique candidates</th><th>Last used</th></tr></thead><tbody>${members.map(m => `<tr><td><div class="cell-name">${esc(m.name || m.email || "Team member")}</div><div class="cell-sub">${esc(m.email || "")}</div></td><td>${Number(m.checks).toLocaleString()}</td><td>${Number(m.enriched).toLocaleString()}</td><td>${Number(m.failed || 0).toLocaleString()}</td><td>${Number(m.candidates_enriched).toLocaleString()}</td><td>${m.last_used_at ? esc(shortTime(m.last_used_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No extension use yet", "User activity will appear here.", "fa-users"), "who used MedHunt and when")}
+        ${vizCard("Platform activity", sourceBody, "lookup results by platform")}
+        ${vizCard("User activity", members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th><th>Last used</th></tr></thead><tbody>${members.map(m => `<tr><td><div class="cell-name">${esc(m.name || m.email || "Team member")}</div><div class="cell-sub">${esc(m.email || "")}</div></td><td>${Number(m.checks).toLocaleString()}</td><td>${Number(m.enriched).toLocaleString()}</td><td>${Number(m.not_found || 0).toLocaleString()}</td><td>${Number(m.failed || 0).toLocaleString()}</td><td>${Number(m.candidates_enriched).toLocaleString()}</td><td>${m.last_used_at ? esc(shortTime(m.last_used_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No extension use yet", "User activity will appear here.", "fa-users"), "who used MedHunt and when")}
       </div>
       <div class="team-head extension-detail-head"><h3>Extension event log</h3><span class="team-note">${Number(ext.activity_total || 0).toLocaleString()} events</span></div>
       ${activity.length ? `<p class="extension-scroll-hint">Scroll sideways to see the full event details.</p><div class="table-wrap extension-event-table" tabindex="0" aria-label="Extension event log; scroll sideways for more columns"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Platform</th><th>Provider</th><th>Outcome</th><th>API response</th><th>Run ID</th><th>Event ID</th><th>Date &amp; time</th></tr></thead><tbody>${activity.map(a => `<tr><td><div class="cell-name">${esc(a.user_name || "Team member")}</div><div class="cell-sub">${esc(a.user_email || "")}</div></td><td>${a.candidate_name ? `<div class="cell-name">${esc(a.candidate_name)}</div>` : ""}<div class="cell-sub">${esc(a.candidate_id || "—")}</div></td><td>${esc(a.platform || a.source || "Unknown")}</td><td>${esc(a.provider || "—")}</td><td><span class="badge${a.enriched ? " accent" : ""}">${esc(a.status || (a.enriched ? "Enriched" : "Attempted"))}</span></td><td>${a.provider === "quick_sourcer" ? `<button class="btn small" data-extension-response="${esc(a.event_id)}">View response</button>` : "—"}</td><td><span class="event-ref" title="${esc(a.run_id || "—")}">${esc(a.run_id || "—")}</span></td><td><span class="event-ref" title="${esc(a.event_id || "—")}">${esc(a.event_id || "—")}</span></td><td>${a.used_at ? esc(new Date(a.used_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>`
