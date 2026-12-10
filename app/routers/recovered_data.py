@@ -25,7 +25,11 @@ _LICENSE_SEARCH = "(coalesce(full_name,'') || ' ' || coalesce(first_name,'') || 
 _FIELDS = """record_type, source_record_key, provider_id, license_record_id,
     display_name, first_name, last_name, credential, profession, specialty,
     job_category, years_experience, city, state_code, zip_code, npi_number,
-    resume_url IS NOT NULL AS has_resume, email IS NOT NULL AS has_email,
+    (resume_url IS NOT NULL AND NOT
+        ('short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[])))) AS has_resume,
+    (resume_url IS NOT NULL AND
+        'short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[]))) AS has_source_document,
+    email IS NOT NULL AS has_email,
     phone IS NOT NULL AS has_phone, license_type, license_status, review_status"""
 
 # These screen results have direct evidence that identity or role could be
@@ -208,9 +212,9 @@ def _conditions(q, category, specialty, state_code, zip_code, radius_mi, resume,
     elif zip_code:
         clauses.append("zip_code = ANY(:nearby_zips)")
     if resume == "with":
-        clauses.append("resume_url IS NOT NULL")
+        clauses.append("resume_url IS NOT NULL AND NOT ('short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[])))")
     elif resume == "without":
-        clauses.append("resume_url IS NULL")
+        clauses.append("(resume_url IS NULL OR 'short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[])))")
     if contact == "with":
         clauses.append("(email IS NOT NULL OR phone IS NOT NULL)")
     elif contact == "without":
@@ -431,7 +435,9 @@ def data_contact(provider_id: str, request: Request, user: CurrentUser, db: DbSe
     _authorize(user)
     if not re.fullmatch(r"[0-9a-f-]{36}", provider_id):
         raise HTTPException(404, "Record not found")
-    row = db.execute(text(f'''SELECT email, phone, resume_url FROM public."New_provider" AS p
+    row = db.execute(text(f'''SELECT email, phone, resume_url,
+                                    ('short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[]))) AS short_source
+                             FROM public."New_provider" AS p
                              WHERE provider_id = :id AND review_status <> 'rejected'
                                AND {_UNSAFE_SCREEN.format(alias='p')}'''),
                      {"id": provider_id}).mappings().first()
@@ -453,7 +459,8 @@ def data_contact(provider_id: str, request: Request, user: CurrentUser, db: DbSe
                     ip_address=request.client.host if request.client else None))
     db.commit()
     return {"email": row["email"], "phone": row["phone"],
-            "has_resume": bool(row["resume_url"]),
+            "has_resume": bool(row["resume_url"] and not row["short_source"]),
+            "has_source_document": bool(row["resume_url"] and row["short_source"]),
             "credits_charged": charge.get("cost", 0), "credits_remaining": charge.get("balance")}
 
 

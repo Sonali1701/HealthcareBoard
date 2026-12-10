@@ -6342,7 +6342,7 @@
       const lines = [unlocked.email ? `<a href="mailto:${esc(unlocked.email)}">${esc(unlocked.email)}</a>` : "",
                      unlocked.phone ? `<a href="tel:${esc(unlocked.phone)}">${esc(unlocked.phone)}</a>` : ""].filter(Boolean);
       contact = lines.length ? lines.join("<br>") : '<span class="cell-none">No contact on file</span>';
-    } else if (p.record_type === "profile" && (p.has_email || p.has_phone || p.has_resume)) {
+    } else if (p.record_type === "profile" && (p.has_email || p.has_phone || p.has_resume || p.has_source_document)) {
       contact = `<button class="reveal-btn" data-data-reveal="${esc(p.provider_id)}"><i class="fas fa-unlock-keyhole"></i>Reveal</button>`;
     } else if (lookup && lookup.status === "completed") {
       contact = [lookup.email ? `<a href="mailto:${esc(lookup.email)}">${esc(lookup.email)}</a>` : "",
@@ -6354,9 +6354,10 @@
         ? `<button class="reveal-btn" data-data-lookup="${esc(p.source_record_key)}" ${pending ? "disabled" : ""}><i class="fas fa-magnifying-glass"></i>${label}</button>`
         : '<span class="cell-none">No contact on file</span>';
     }
-    const resume = p.has_resume
+    const documentLabel = p.has_source_document ? "View source file" : "View résumé";
+    const resume = (p.has_resume || p.has_source_document)
       ? (unlocked || (lookup && lookup.status === "completed") || isAdmin()
-          ? `<button class="btn ghost small" data-data-resume="${esc(p.provider_id)}">View résumé</button>`
+          ? `<button class="btn ghost small" data-data-resume="${esc(p.provider_id)}">${documentLabel}</button>`
           : `<span class="muted">Reveal to view</span>`)
       : '<span class="cell-none">No résumé</span>';
     return `<tr data-data-key="${esc(p.source_record_key)}"><td><input class="data-row-check" type="checkbox" data-data-pick="${esc(p.source_record_key)}" ${S.dataSelected.has(p.source_record_key) ? "checked" : ""} aria-label="Select ${esc(name)}"></td><td><div class="cell-name">${esc(name)}</div>${p.npi_number ? `<div class="cell-sub">NPI ${esc(p.npi_number)}</div>` : ""}</td>
@@ -6416,7 +6417,10 @@
           cell.innerHTML = [d.email ? `<a href="mailto:${esc(d.email)}">${esc(d.email)}</a>` : "",
                             d.phone ? `<a href="tel:${esc(d.phone)}">${esc(d.phone)}</a>` : ""].filter(Boolean).join("<br>") || '<span class="cell-none">No contact on file</span>';
           const resume = row.children[7];
-          if (d.has_resume && resume && resume.tagName === "TD") resume.innerHTML = `<button class="btn ghost small" data-data-resume="${esc(id)}">View résumé</button>`;
+          if ((d.has_resume || d.has_source_document) && resume && resume.tagName === "TD") {
+            const documentLabel = d.has_source_document ? "View source file" : "View résumé";
+            resume.innerHTML = `<button class="btn ghost small" data-data-resume="${esc(id)}">${documentLabel}</button>`;
+          }
         }
       });
       refreshAiDataRows();
