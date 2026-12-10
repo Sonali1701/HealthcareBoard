@@ -11,7 +11,7 @@
     dataCursor:"", dataBack:[], dataRequest:0, dataAbort:null, dataFacetsLoaded:false,
     dataUnlocked:new Map(), dataSelected:new Set(), dataLookupJobs:new Map(), dataLastItems:[], dataLookupPolling:new Set(), aiDataCards:new Map(),
     // Messaging + talent pools
-    threads:[], activeThread:null, threadPoll:null, msgFilter:"",
+    threads:[], activeThread:null, threadPoll:null, livePagePoll:null, activePage:"", msgFilter:"",
     threadsReq:0, threadReq:0,
     pools:[], activePool:null, poolStage:"", poolMembership:new Map(), poolsReq:0,
     selectedMedhuntCreditUsers:new Set(),
@@ -367,6 +367,8 @@
          || id === "jobai" || id === "credentials") && isRecruiter()) id = "dashboard";
     // The admin console is for platform admins only.
     if (id === "admin" && !isAdmin()) id = "dashboard";
+    S.activePage = id;
+    stopLivePagePolling();
     if (id !== "messages") stopMessagePolling();
     try { localStorage.setItem("hb_page", id); } catch(e) {}   // restored on refresh
     $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + id));
@@ -380,13 +382,13 @@
     if (id === "extension") loadExtensionPage();
     if (id === "profile") loadProfile();
     if (id === "community") loadFeed();
-    if (id === "notifications") { loadNotifications(); refreshNotificationBadge(); }
+    if (id === "notifications") { loadNotifications(); refreshNotificationBadge(); startLivePagePolling(id); }
     if (id === "messages") loadMessages();
     if (id === "medhuntreplies") loadMyMedhuntReplies();
     if (id === "pools") loadPools();
     if (id === "employer") loadEmployer();
     if (id === "orgadmin") loadOrgAdmin();
-    if (id === "analytics") { loadAnalytics(); loadWebsiteLookupReport(); }
+    if (id === "analytics") { loadAnalytics(); loadWebsiteLookupReport(); startLivePagePolling(id); }
     if (id === "calculator") loadPayCalculator();
     if (id === "outreach") loadOutreach();
     if (id === "credits") loadCredits();
@@ -2005,9 +2007,9 @@
                  + "community will appear.", "fa-comments");
     } catch(e) { $("#feed-list").innerHTML = errorState("Could not load the feed"); }
   }
-  async function loadNotifications(){
+  async function loadNotifications(quiet=false){
     const box = $("#notifications-list");
-    box.innerHTML = loading("Loading notifications...");
+    if (!quiet || !box.children.length) box.innerHTML = loading("Loading notifications...");
     try {
       const data = await get("/api/notifications");
       if (!data || !data.length){
@@ -4861,6 +4863,26 @@
     if (S.threadPoll){ clearInterval(S.threadPoll); S.threadPoll = null; }
   }
 
+  function startLivePagePolling(page){
+    stopLivePagePolling();
+    if (!isRecruiter() || !["analytics", "notifications"].includes(page)) return;
+    S.livePagePoll = setInterval(() => {
+      if (document.hidden || S.activePage !== page) return;
+      if (page === "analytics") {
+        const panel = $("#analytics-panel");
+        if (!panel || panel.getAttribute("aria-busy") === "true" || panel.contains(document.activeElement)) return;
+        loadAnalytics();
+        loadWebsiteLookupReport();
+      } else {
+        loadNotifications(true);
+        refreshNotificationBadge();
+      }
+    }, 30000);
+  }
+  function stopLivePagePolling(){
+    if (S.livePagePoll){ clearInterval(S.livePagePoll); S.livePagePoll = null; }
+  }
+
   function loadMessages(){
     loadThreads();
     startMessagePolling();
@@ -6140,7 +6162,7 @@
           $("#analytics-conversations").innerHTML = renderAnalyticsConversations(convo);
         }
       });
-      $("#analytics-sub").textContent = `${cn(P.listable)} providers · ${mk.jobs_active} open roles · last ${d.window_days} days`;
+      $("#analytics-sub").textContent = `${cn(P.listable)} providers · ${mk.jobs_active} open roles · last ${d.window_days} days · updated ${new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"})} · refreshes every 30 sec`;
       box.onchange = event => {
         const field = event.target.dataset.extensionFilter;
         if (!field) return;
