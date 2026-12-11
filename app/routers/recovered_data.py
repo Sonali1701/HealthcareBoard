@@ -510,6 +510,8 @@ def data_resume(provider_id: str, user: CurrentUser, db: DbSession):
         "certifications": "Certifications & Licensure", "licenses": "Certifications & Licensure",
     }
     for key, value in (row["resume_sections"] or {}).items():
+        if key in {"source", "pages", "text_complete"}:
+            continue
         label = section_names.get(key.casefold().replace(" ", "_"), key)
         lines = value if isinstance(value, list) else [value]
         sections.setdefault(label, []).extend(line for item in lines

@@ -540,7 +540,7 @@ h2{font-size:16px;font-weight:600;letter-spacing:-.01em}
 .rz-tab{border:0;background:transparent;padding:12px 14px;font-weight:500;font-size:14px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
 .rz-tab:hover{color:var(--ink)}
 .rz-tab.active{color:var(--accent-strong);border-bottom-color:var(--accent);font-weight:600}
-.rz-doc{padding:4px 26px 26px}
+.rz-doc{padding:4px 26px 26px;overflow-wrap:anywhere}
 .rz-sec{padding:18px 0;border-bottom:1px solid var(--line);scroll-margin-top:46px}
 .rz-sec:last-child{border-bottom:0}
 .rz-sec>h4{font-size:15px;font-weight:600;color:var(--ink);margin:0 0 12px}
