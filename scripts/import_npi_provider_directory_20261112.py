@@ -7,7 +7,9 @@ Rows flagged by the source quality review are excluded before COPY.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import re
 import sys
 import time
@@ -32,6 +34,18 @@ COPY_SQL = """COPY provider_directory
     (npi, first_name, middle_name, last_name, credential, gender, status,
      specialty, taxonomy_code, city, state_code, zip_code, lat, lng)
     FROM STDIN WITH (FORMAT CSV)"""
+
+
+# This list contains only approved individual roles and verified label hashes.
+# Unknown combinations stay out of the bulk load pending a taxonomy review.
+APPROVED_LABELS = json.loads(
+    (ROOT / "scripts" / "quality_20261213" / "approved_labels.json").read_text(encoding="utf-8")
+)
+ORGANIZATION_NAME = re.compile(
+    r"\b(?:llc|pllc|incorporated|inc|corporation|hospital|home care|associates|medical center|"
+    r"healthcare services|nursing home|health center|medical group|dental group|pharmacy|clinic)\b",
+    re.IGNORECASE,
+)
 
 
 def env_values(path: Path) -> dict[str, str]:
@@ -96,6 +110,15 @@ def parse_source_row(row: dict[str, str], centroids: dict[str, tuple[float, floa
         reasons.append("missing_specialty")
     if not TAXONOMY_RE.fullmatch(taxonomy):
         reasons.append("invalid_taxonomy_code")
+    elif taxonomy not in APPROVED_LABELS:
+        reasons.append("not_an_approved_individual_role")
+    elif specialty:
+        if taxonomy == "207Q00000X" and specialty == "Family Medicine":
+            specialty = "Family Medicine Physician"
+        if hashlib.sha256(specialty.encode("utf-8")).hexdigest() != APPROVED_LABELS[taxonomy]:
+            reasons.append("specialty_taxonomy_mismatch")
+    if ORGANIZATION_NAME.search(f"{first} {last}"):
+        reasons.append("organization_name")
     if state not in VALID_US_STATES:
         reasons.append("invalid_state")
     if not zip_match or zip5 == "00000":
@@ -182,6 +205,8 @@ def main() -> int:
 
         totals = Counter()
         reason_counts = Counter()
+        # Valid NPIs have a deterministic final check digit. One bit per nine-digit prefix.
+        seen_npis = bytearray(125_000_000)
         valid_batch = []
         batch_size = 25000
 
@@ -211,6 +236,12 @@ def main() -> int:
                             for reason in reasons:
                                 reason_counts[reason] += 1
                             continue
+                        slot, bit = divmod(int(record[0][:-1]), 8)
+                        if seen_npis[slot] & (1 << bit):
+                            totals["rows_excluded"] += 1
+                            reason_counts["duplicate_npi"] += 1
+                            continue
+                        seen_npis[slot] |= 1 << bit
                         totals["rows_loaded"] += 1
                         if record[12] is not None:
                             totals["rows_geocoded"] += 1

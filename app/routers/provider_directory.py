@@ -612,16 +612,15 @@ def provider_directory_facets(user: CurrentUser):
     engine = _engine_or_503()
     try:
         with engine.connect() as conn:
-            specialties = conn.execute(text(
-                "SELECT specialty FROM provider_directory GROUP BY specialty ORDER BY specialty"
-            )).scalars().all()
+            groups = conn.execute(text(
+                "SELECT specialty, count(*) FROM provider_directory WHERE status = 'ACTIVE' "
+                "GROUP BY specialty ORDER BY specialty"
+            )).all()
+            specialties = [row[0] for row in groups]
+            estimate = sum(row[1] for row in groups)
             states = conn.execute(text(
-                "SELECT state_code FROM provider_directory GROUP BY state_code ORDER BY state_code"
+                "SELECT state_code FROM provider_directory WHERE status = 'ACTIVE' GROUP BY state_code ORDER BY state_code"
             )).scalars().all()
-            estimate = conn.execute(text("""
-                SELECT greatest(0, reltuples)::bigint
-                FROM pg_class WHERE oid = 'provider_directory'::regclass
-            """)).scalar_one()
         return {"estimated_total": int(estimate), "specialties": specialties,
                 "states": states, "source": "NPI Registry"}
     except SQLAlchemyError as exc:
