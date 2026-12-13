@@ -436,27 +436,28 @@ def _engine_or_503():
     return _engine
 
 
-def _indexed_expression_estimate(conn, index_name: str, column: str,
-                                 value: str) -> int | None:
-    """Use a partial index's sampled frequency for a fast role/degree estimate.
+# Coordinates are public reference data. Never cache profile rows here.
+_ZIP_CACHE = {}
+_ZIP_LOCK = Lock()
 
-    PostgreSQL's EXPLAIN gives the same default row estimate for every value
-    of this expression, even after ANALYZE. The index statistics preserve the
-    distinct frequencies of common values without counting millions of
-    matching rows on every page request.
-    """
-    return conn.execute(text("""
-        SELECT round((s.most_common_freqs[
-            array_position(s.most_common_vals::text::text[], :value)
-        ] * c.reltuples)::numeric)::bigint
-        FROM pg_stats s
-        JOIN pg_class c
-          ON c.oid = to_regclass(:index_name)
-        WHERE s.schemaname = current_schema()
-          AND s.tablename = :index_name
-          AND s.attname = :column
-    """), {"index_name": index_name, "column": column,
-           "value": value}).scalar_one_or_none()
+
+def _zip_center(conn, zip_code):
+    key = (conn.engine, zip_code)
+    now = time.monotonic()
+    with _ZIP_LOCK:
+        cached = _ZIP_CACHE.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+    row = conn.execute(text("SELECT lat, lng FROM zip_centroids WHERE zip = :zip"),
+                       {"zip": zip_code}).first()
+    if not row or row.lat is None or row.lng is None:
+        return None
+    point = (float(row.lat), float(row.lng))
+    with _ZIP_LOCK:
+        if len(_ZIP_CACHE) >= 2048:
+            _ZIP_CACHE.pop(next(iter(_ZIP_CACHE)))
+        _ZIP_CACHE[key] = (now + 600, point)
+    return point
 
 
 @router.get("")
@@ -484,10 +485,7 @@ def search_provider_directory(
         with engine.connect() as conn:
             center = None
             if zip and radius_mi is not None:
-                point = conn.execute(text(
-                    "SELECT lat, lng FROM zip_centroids WHERE zip = :zip"
-                ), {"zip": zip}).first()
-                center = (float(point.lat), float(point.lng)) if point else None
+                center = _zip_center(conn, zip)
             where, params = _conditions(
                 q=q, specialty=specialty, state_code=state_code.upper() if state_code else None,
                 zip_code=zip, radius_mi=radius_mi, center=center,
@@ -511,57 +509,17 @@ def search_provider_directory(
                 total = conn.execute(text(
                     f"SELECT count(*) FROM provider_directory p WHERE {where}"
                 ), params).scalar_one()
+                estimated_total = total
             elif not has_next and (offset == 0 or items):
                 # The last page already tells us the exact number of matches.
                 total = offset + len(items)
                 estimated_total = total
-            elif any(key in params for key in (
-                "credential", "role_prefix", "role_code", "role_code_0"
-            )):
-                # EXPLAIN can give the same fallback estimate for distinct
-                # credentials and rare taxonomy codes. Use sampled frequencies
-                # where available; otherwise show a truthful lower bound.
-                if not (specialty or state_code or zip):
-                    if "credential" in params:
-                        estimated_total = _indexed_expression_estimate(
-                            conn, "provider_directory_active_credential_name_idx",
-                            "upper", params["credential"],
-                        )
-                    elif "role_prefix" in params:
-                        estimated_total = _indexed_expression_estimate(
-                            conn, "provider_directory_active_role_name_idx",
-                            "left", params["role_prefix"],
-                        )
-                    elif "role_code" in params:
-                        estimated_total = _indexed_expression_estimate(
-                            conn, "provider_directory", "taxonomy_code",
-                            params["role_code"],
-                        )
-                    else:
-                        estimates = [
-                            _indexed_expression_estimate(
-                                conn, "provider_directory", "taxonomy_code",
-                                params[key],
-                            ) for key in ("role_code_0", "role_code_1")
-                        ]
-                        if all(value is not None for value in estimates):
-                            estimated_total = sum(estimates)
-                if estimated_total is None:
-                    estimated_total = minimum_total
-                    estimate_is_lower_bound = has_next
-                elif estimated_total < minimum_total:
-                    estimated_total = minimum_total
-                    estimate_is_lower_bound = has_next
-            else:
-                plan = conn.execute(text(
-                    f"EXPLAIN (FORMAT JSON) SELECT npi FROM provider_directory p WHERE {where}"
-                ), params).scalar_one()
-                if isinstance(plan, str):
-                    plan = json.loads(plan)
-                estimated_total = int(plan[0]["Plan"]["Plan Rows"])
-                if estimated_total < minimum_total:
-                    estimated_total = minimum_total
-                    estimate_is_lower_bound = has_next
+            elif has_next:
+                # There is one additional confirmed row. Avoid a second query
+                # for a planner estimate, which can include inactive providers.
+                # The unfiltered UI uses the active-only total from /facets.
+                estimated_total = minimum_total
+                estimate_is_lower_bound = True
         return {"items": items, "total": total,
                 "estimated_total": estimated_total, "estimate_is_lower_bound": estimate_is_lower_bound,
                 "has_next": has_next}
@@ -610,10 +568,7 @@ def copilot_provider_directory(body: DirectoryCopilotQuery, user: CurrentUser):
         with engine.connect() as conn:
             center = None
             if zip_code and radius is not None:
-                point = conn.execute(text(
-                    "SELECT lat, lng FROM zip_centroids WHERE zip = :zip"
-                ), {"zip": zip_code}).first()
-                center = (float(point.lat), float(point.lng)) if point else None
+                center = _zip_center(conn, zip_code)
             where, params = _conditions(
                 q=q or None, specialty=None, state_code=state or None,
                 zip_code=zip_code or None, radius_mi=radius, center=center,

@@ -1354,7 +1354,7 @@
       return `${Number(S.providerTotal).toLocaleString()} matching providers`;
     }
     if (estimate == null) return "NPI provider directory";
-    if (hasNonCategoryFilters() && S.providerEstimateIsLowerBound) return `${Number(estimate).toLocaleString()}+ matching providers`;
+    if (hasNonCategoryFilters() && S.providerEstimateIsLowerBound) return `At least ${Number(estimate).toLocaleString()} matching providers`;
     return `~${Number(estimate).toLocaleString()} ${hasNonCategoryFilters() ? "matching providers" : "NPI providers"}`;
   }
   function renderProviderPage(data){
@@ -1375,11 +1375,10 @@
     const shown = (data.items || []).length;
     const start = shown ? S.providerOffset + 1 : 0;
     const end = S.providerOffset + shown;
-    const total = S.providerTotal;
-    const estimateText = S.providerEstimate == null ? "" : `${S.providerEstimateIsLowerBound ? "at least " : "about "}${Number(S.providerEstimate).toLocaleString()} matches`;
-    const label = !shown ? ""
-      : total != null ? `${start.toLocaleString()}-${end.toLocaleString()} of ${total.toLocaleString()}`
-      : `Page ${Math.floor(S.providerOffset / PAGE_SIZE) + 1}${estimateText ? ` | ${estimateText}` : ""}`;
+    // Only the heading reports a total. The pager describes the actual
+    // displayed range, including before the active directory count arrives.
+    const label = !shown ? "" :
+      `Page ${Math.floor(S.providerOffset / PAGE_SIZE) + 1} · ${start.toLocaleString()}–${end.toLocaleString()}`;
     pager.innerHTML = shown ? `
       <button class="btn small" id="prov-prev" ${S.providerOffset <= 0 ? "disabled" : ""}><i class="fas fa-chevron-left"></i> Prev</button>
       <span class="pager-label">${label}</span>
@@ -1484,7 +1483,6 @@
   }
   async function loadProviders(){
     if (!isRecruiter()) return;
-    const filtered = hasNonCategoryFilters();
     // Return the visible page without waiting for a count across the full
     // matching set. Pagination uses has_next until an exact count is needed.
     const wantCount = false;
@@ -1519,7 +1517,6 @@
       if (seq !== S.providerReq) return;   // a newer request superseded this one
       if (data.total != null) S.providerTotal = data.total;
       else S.providerTotal = null;
-      // (filtered offset>0 keeps the total captured on page 1)
       S.providerHasNext = !!data.has_next;
       S.providerLastData = data;
       $("#providers-grid").removeAttribute("aria-busy");

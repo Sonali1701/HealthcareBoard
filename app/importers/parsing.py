@@ -200,6 +200,102 @@ NAME_PLACEHOLDERS = JUNK_NAME_WORDS   # back-compat alias
 _JUNK_SUBSTRINGS = tuple(w for w in JUNK_NAME_WORDS if len(w) >= 6)
 
 
+
+# Exact labels, never substrings of personal names. Keep the SQL import
+# guard in scripts/guard_directory_names.sql aligned with these sets.
+_NAME_CREDENTIALS = frozenset({
+    'acnp', 'acnp-bc', 'acnpc', 'acnpc-ag', 'acute-care', 'agacnp', 'agacnp-bc', 'agnp',
+    'agnp-bc', 'agnp-c', 'agnpbc', 'agpcnp', 'agpcnp-bc', 'anp-bc', 'anp-c', 'anpbc', 'anpc',
+    'apn', 'apnp', 'aprn', 'aprn-bc', 'aprn-c', 'aprn-cnp', 'aprn-fnp', 'aprn-fnp-bc',
+    'aprn-fnp-c', 'aprn-np', 'aprn-rx', 'ardms', 'arnp', 'arnp-bc', 'bcba', 'bsn', 'bsn-rn',
+    'bsw', 'c-fnp', 'cadc', 'casac', 'ccc-slp', 'ccrn', 'cdca', 'cfnp', 'clcsw', 'cmhc',
+    'cmhcc', 'cna', 'cnm', 'cnm-bc', 'cnor', 'cnp-bc', 'cnp-c', 'cpht', 'cpn', 'cpnp',
+    'cpnp-ac', 'cpnp-pc', 'cps', 'crc', 'crna', 'crnp', 'crnp-bc', 'crnp-fnp', 'ctrs', 'dds',
+    'dmd', 'dnap', 'dnp', 'dnp-fnp', 'dpm', 'dpt', 'fnp', 'fnp-bc', 'fnp-c', 'fnp-s', 'fnpbc',
+    'fnpc', 'fpmhnp-bc', 'gnp', 'lcas', 'lcmhc', 'lcpc', 'lcsw', 'lcsw-c', 'lcsw-r', 'lcsw-s',
+    'lcswa', 'licsw', 'lisw', 'lisw-s', 'lmft', 'lmhc', 'lmhp', 'lmsw', 'lmsw-cc', 'lpc',
+    'lpc-a', 'lpc-mhsp', 'lpc-s', 'lpcc', 'lpcc-s', 'lpn', 'lsw', 'lvn', 'ma-c', 'mbbs',
+    'md-phd', 'mhc', 'msn', 'msn-ed', 'msn-fnp', 'msnp', 'msw', 'ncc', 'nnp', 'nnp-bc',
+    'np-bc', 'np-c', 'npc', 'otr/l', 'pa-c', 'ph.d', 'pharm-d', 'pharm.d', 'pharmd', 'phd',
+    'pmhnp', 'pmhnp-bc', 'pmhnp-c', 'pmhnpbc', 'pnp', 'pnp-bc', 'pnp-c', 'practicioner',
+    'pta', 'rdh', 'rdms', 'rn', 'rn-bc', 'rn-bsn', 'rn-c', 'rn-cnp', 'rn-msn', 'rnfa', 'rph',
+    'rphd', 'rrt', 'slp', 'whnp', 'whnp-bc',
+})
+_NAME_ROLES = frozenset({
+    'allergist', 'ambulatory', 'anesthesia', 'anesthesiologist', 'anesthesiology',
+    'anesthetist', 'applicant', 'candidate', 'cardiac', 'cardiologist', 'cardiology',
+    'cardiopulmonary', 'cardiothoracic', 'certification', 'certifications', 'chemotherapy',
+    'confidential', 'credential', 'curriculum', 'dentist', 'dentistry', 'dermatology',
+    'dermatopathology', 'diagnostic', 'dialysis', 'dietitian', 'dummy', 'echocardiography',
+    'education', 'employer', 'employment', 'endocrinologist', 'endocrinology', 'endodontics',
+    'endoscopy', 'enrollment', 'experience', 'gastroenterologist', 'gastroenterology',
+    'geriatrics', 'graduate', 'gynecologic', 'gynecologist', 'gynecology', 'hematology',
+    'hemodialysis', 'hepatology', 'hospitalist', 'imaging', 'infectious', 'laboratory',
+    'licensure', 'medication', 'medications', 'neonatal', 'nephrologist', 'nephrology',
+    'neurocritical', 'neurologist', 'neurology', 'neuropsychology', 'neurosurgery', 'nursing',
+    'obgyn', 'obstetrician', 'obstetrics', 'occupational', 'oncology', 'ophthalmic',
+    'ophthalmologist', 'ophthalmology', 'optometry', 'orthodontics', 'orthopaedic',
+    'orthopaedics', 'orthopedic', 'orthopedics', 'otolaryngology', 'outpatient', 'pathology',
+    'pediatric', 'pediatrician', 'pediatrics', 'periodontics', 'phlebotomist', 'phlebotomy',
+    'physician', 'placeholder', 'podiatry', 'prescribing', 'psychiatric', 'psychiatry',
+    'psychotherapist', 'pulmonology', 'qualifications', 'radiologic', 'radiologist',
+    'radiology', 'referral', 'registered', 'rehabilitation', 'respiratory', 'resume',
+    'resumé', 'rheumatology', 'skills', 'specialties', 'supervisor', 'surgery', 'surgical',
+    'technician', 'telemetry', 'thoracic', 'transplant', 'ultrasound', 'urology',
+})
+_NAME_LABELS = frozenset({
+    'acute care', 'advanced vital care', 'ambulatory care', 'anesthesia tech',
+    'available immediately', 'available request', 'available upon request',
+    'bachelor of science', 'bachelor science', 'bachelors science', 'basic certification',
+    'basic life support', 'basic support', 'bls acls', 'bls current', 'board medicine',
+    'business administration', 'cardiac cath', 'cardiac cath lab', 'cardiac catheterization',
+    'care medicine', 'care patient', 'case management', 'cath lab',
+    'certified nursing assistant', 'clinical experience', 'clinical rotations',
+    'clinical skills', 'confidential resume', 'contact information', 'cpr association',
+    'critical care', 'critical care unit', 'critical icu', 'current employer',
+    'current license', 'current position', 'curriculum vitae', 'customer representative',
+    'customer service', 'customer support', 'daily living', 'date birth', 'date of birth',
+    'demo sample', 'diagnostic sonographer', 'drug wholesaler', 'dummy dummy', 'dummy test',
+    'education training', 'email address', 'emergency department', 'emergency medicine',
+    'emergency room', 'employment history', 'family care', 'family med', 'family medicine',
+    'family practice', 'first last', 'first name', 'full time', 'general data',
+    'general practice', 'general surgery', 'health care', 'health degree', 'health family',
+    'health health', 'health lab', 'health science', 'high diploma', 'high school',
+    'home health', 'human resources', 'intensive care', 'intensive care unit',
+    'internal confidential', 'internal med', 'internal medicine', 'interventional cardiology',
+    'job description', 'job duties', 'job full time', 'labor and delivery', 'labor delivery',
+    'last name', 'licensed practical nurse', 'long term care', 'med surg',
+    'medical assistant', 'medical surgical', 'medication administration', 'mental health',
+    'mobile testing', 'name unavailable', 'neurology care', 'not available', 'not provided',
+    'nurse practitioner', 'nursing assistant', 'nursing school', 'obstetrics oncology',
+    'occupational therapy', 'operating room', 'operating theatre', 'outpatient health',
+    'part time', 'patient care', 'patient records', 'patient safety',
+    'pediatric home service', 'per diem', 'personal information', 'personal statement',
+    'physical date', 'physical therapist', 'physical therapy', 'physician assistant',
+    'plastic surgery', 'present nicu', 'primary care', 'professional development',
+    'professional experience', 'professional profile', 'professional references',
+    'professional skills', 'professional summary', 'provide care', 'psychiatric care',
+    'public care', 'registered nurse', 'registered nurses', 'rehabilitation psychology',
+    'relevant technical', 'resume summary', 'sample candidate', 'sample resume',
+    'skilled nursing', 'skills summary', 'social worker', 'staff nurse', 'state medicine',
+    'student nurse', 'surg telemetry', 'technical knowledge', 'technical skills',
+    'test account', 'test candidate', 'test dummy', 'test patient', 'test provider',
+    'test user', 'trauma center', 'travel nurse', 'vital signs', 'work authorization',
+    'work experience', 'work history', 'wound care',
+})
+
+
+def _nonperson_label(first, last):
+    parts = [(value or "").strip(" .").casefold() for value in (first, last)]
+    label = re.sub(r"[^a-z]+", " ", " ".join(parts)).strip()
+    return (any(p in _NAME_ROLES or p in _NAME_CREDENTIALS for p in parts)
+            or label in _NAME_LABELS
+            or bool(re.search(r"\b(first name|last name|current name|test account|dummy test|"
+                              r"placeholder|home support|state university|medical supply|home infusion|"
+                              r"behavioral health|mental health|specialty pharmacy|drug store|dental group|"
+                              r"therapy services|primary care|urgent care)\b", label)))
+
+
 def is_real_name(first, last) -> bool:
     """True only if (first, last) looks like an actual person's name.
 
@@ -207,6 +303,8 @@ def is_real_name(first, last) -> bool:
     résumé word, or a run-on concatenation (e.g. 'Registerednursefor',
     'Organizedandprofessional') — so we don't have to enumerate bad names.
     """
+    if _nonperson_label(first, last):
+        return False
     f = (first or "").strip().lower().strip(".")
     if not f or not any(c.isalpha() for c in f):
         return False
@@ -485,7 +583,7 @@ def _bad_name(first: str | None, last: str | None) -> bool:
     first_text = _clean_text(first)
     last_text = _clean_text(last)
     joined = f"{first_text} {last_text}".strip().lower()
-    if not first_text or not last_text:
+    if not first_text or not last_text or _nonperson_label(first_text, last_text):
         return True
     if first_text.lower().strip(".") in {"dr", "mr", "mrs", "ms", "miss"}:
         return True
@@ -563,7 +661,8 @@ def _line_tokens_for_name(line: str) -> list[str]:
     cred_upper = {c.upper().replace(".", "") for c in CREDENTIALS}
     non_name = {"DR", "MR", "MRS", "MS", "MISS", "JR", "SR", "IL", "LLC", "INC", "CORP",
                 "PHARMACY", "CLINIC"}
-    return [t for t in tokens if t.upper().replace(".", "") not in cred_upper | non_name]
+    return [t for t in tokens if t.upper().replace(".", "") not in cred_upper | non_name
+            and t.casefold().strip(" .") not in _NAME_CREDENTIALS]
 
 
 def _candidate_name_from_line(line: str) -> tuple[str, str] | None:
@@ -587,7 +686,7 @@ def _guess_name(text: str, path: Path) -> tuple[str, str]:
     # Try the first few non-empty lines for a plausible "Firstname Lastname".
     for line in (ln.strip() for ln in text.splitlines()[:14]):
         name = _candidate_name_from_line(line)
-        if name:
+        if name and not _bad_name(*name):
             return name
     return _name_from_filename(path)
 
@@ -755,7 +854,8 @@ def _strip_credentials(name_line: str) -> tuple[str, str, str | None]:
                 "PHARMACY", "CLINIC"}
     name_tokens = [
         t for t in tokens
-        if re.sub(r"[^A-Z0-9]", "", t.upper()) not in cred_upper | non_name
+        if t.casefold().strip(" .") not in _NAME_CREDENTIALS
+        and re.sub(r"[^A-Z0-9]", "", t.upper()) not in cred_upper | non_name
         and "(" not in t and ")" not in t
     ]
     if not name_tokens:

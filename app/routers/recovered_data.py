@@ -163,7 +163,8 @@ def enqueue_data_lookups(body: LookupRequest, user: CurrentUser, db: DbSession):
     if license_ids:
         query = text('''SELECT license_record_id::text AS id, first_name, last_name,
                                full_name, city, state_code
-                        FROM public."New_provider_license" WHERE license_record_id IN :ids''').bindparams(
+                        FROM public."New_provider_license" WHERE review_status <> 'rejected'
+                          AND license_record_id IN :ids''').bindparams(
             bindparam("ids", expanding=True))
         for r in db.execute(query, {"ids": license_ids}).mappings():
             records["license:" + r["id"]] = r
