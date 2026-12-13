@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from pathlib import Path
+from threading import Lock
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -323,6 +325,17 @@ def _authorize(user: CurrentUser) -> None:
         raise HTTPException(status_code=403, detail="Providers are available to recruiters only")
 
 
+_SPECIALTY_QUERIES = frozenset({
+    "allergy", "anesthesiology", "cardiology", "cardiovascular disease",
+    "dermatology", "emergency medicine", "endocrinology", "family medicine",
+    "gastroenterology", "general surgery", "geriatrics", "hematology",
+    "hospitalist", "infectious disease", "internal medicine", "nephrology",
+    "neurology", "neurosurgery", "obstetrics", "oncology", "ophthalmology",
+    "orthopedic surgery", "otolaryngology", "pathology", "pediatrics",
+    "psychiatry", "pulmonology", "radiology", "rheumatology", "urology",
+})
+
+
 def _conditions(*, q: str | None, specialty: str | None,
                 state_code: str | None, zip_code: str | None,
                 radius_mi: float | None, center: tuple[float, float] | None):
@@ -337,9 +350,26 @@ def _conditions(*, q: str | None, specialty: str | None,
     if zip_code and radius_mi is None:
         clauses.append("p.zip_code = :zip_code")
         params["zip_code"] = zip_code
-    role = _search_role(q)
-    credential_query = _search_credential(q)
-    if role:
+    q = (q or "").strip()
+    # Treat LIKE metacharacters literally, even when removing punctuation
+    # would turn the input into a known workbook alias.
+    literal_search = any(ch in q for ch in "%_\\")
+    role = None if literal_search else _search_role(q)
+    credential_query = () if literal_search else _search_credential(q)
+    phrase = " ".join(q.casefold().split())
+    if re.fullmatch(r"[0-9]{10}", q):
+        clauses.append("p.npi = :npi")
+        params["npi"] = q
+    elif phrase in _SPECIALTY_QUERIES or phrase == "cardiologist":
+        # The credential workbook also contains specialty words such as
+        # cardiology. A credential search alone can silently return no rows.
+        if phrase in ("cardiology", "cardiologist"):
+            clauses.append("(lower(p.specialty) LIKE :cardiology OR lower(p.specialty) LIKE :cardiovascular)")
+            params.update(cardiology="%cardiology%", cardiovascular="%cardiovascular disease%")
+        else:
+            clauses.append("lower(p.specialty) LIKE :clinical_field")
+            params["clinical_field"] = "%" + phrase + "%"
+    elif role:
         kind, value = role
         if kind == "prefix":
             clauses.append("left(p.taxonomy_code, 4) = :role_prefix")
@@ -350,7 +380,9 @@ def _conditions(*, q: str | None, specialty: str | None,
         else:
             clauses.append("p.taxonomy_code = :role_code")
             params["role_code"] = value
-    elif credential_query:
+    elif credential_query and not (len(q) > 4 and q.isalpha()
+                                   and q.upper() not in _CREDENTIAL_SEARCHES
+                                   and credential_query == (q.upper(),)):
         clauses.append("upper(btrim(p.credential)) = ANY(:credentials)")
         params["credentials"] = list(credential_query)
     elif q:
@@ -358,8 +390,9 @@ def _conditions(*, q: str | None, specialty: str | None,
             key = f"q{index}"
             # Two-letter fragments are too broad for an infix specialty match.
             # For example, RN occurs inside "Internal" and pulls in physicians.
-            specialty_match = (token.casefold() + "%" if len(token) < 3
-                               else "%" + token.casefold() + "%")
+            literal = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            specialty_match = (literal.casefold() + "%" if len(token) < 3
+                               else "%" + literal.casefold() + "%")
             clauses.append(
                 f"(lower(p.first_name) LIKE :{key}_name "
                 f"OR lower(p.middle_name) LIKE :{key}_name "
@@ -369,9 +402,9 @@ def _conditions(*, q: str | None, specialty: str | None,
                 f"OR p.npi LIKE :{key}_npi "
                 f"OR p.taxonomy_code LIKE :{key}_npi)"
             )
-            params[f"{key}_name"] = token.casefold() + "%"
+            params[f"{key}_name"] = literal.casefold() + "%"
             params[f"{key}_text"] = specialty_match
-            params[f"{key}_npi"] = token + "%"
+            params[f"{key}_npi"] = literal.upper() + "%"
     if radius_mi is not None and zip_code:
         if center is None:
             clauses.append("FALSE")
@@ -606,25 +639,62 @@ def copilot_provider_directory(body: DirectoryCopilotQuery, user: CurrentUser):
             "total": len(items), "has_next": len(rows) > 12}
 
 
+_FACET_LOCK = Lock()
+_FACET_CACHE = None
+
+
+# Seek the next distinct value in index order instead of grouping millions of
+# rows. Only the displayed approximate total uses planner statistics. If the
+# active-only index is unavailable or not analyzed, count active rows directly.
+_ACTIVE_OPTIONS = """
+    WITH RECURSIVE specialties(value) AS (
+        (SELECT specialty FROM provider_directory
+         WHERE status = 'ACTIVE' AND specialty IS NOT NULL ORDER BY specialty LIMIT 1)
+        UNION ALL
+        SELECT (SELECT specialty FROM provider_directory
+                WHERE status = 'ACTIVE' AND specialty > s.value ORDER BY specialty LIMIT 1)
+        FROM specialties s WHERE s.value IS NOT NULL
+    ), states(value) AS (
+        (SELECT state_code FROM provider_directory
+         WHERE status = 'ACTIVE' AND state_code IS NOT NULL ORDER BY state_code LIMIT 1)
+        UNION ALL
+        SELECT (SELECT state_code FROM provider_directory
+                WHERE status = 'ACTIVE' AND state_code > s.value ORDER BY state_code LIMIT 1)
+        FROM states s WHERE s.value IS NOT NULL
+    )
+    SELECT value, NULL, 0 FROM specialties WHERE value IS NOT NULL
+    UNION ALL SELECT NULL, value, 0 FROM states WHERE value IS NOT NULL
+    UNION ALL SELECT NULL, NULL, COALESCE(
+        (SELECT c.reltuples::bigint FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+         WHERE c.oid = to_regclass('public.halo_active_facets')
+           AND i.indrelid = 'provider_directory'::regclass AND i.indisvalid AND c.reltuples > 0),
+        (SELECT count(*) FROM provider_directory WHERE status = 'ACTIVE'))
+"""
+
+
 @router.get("/facets")
 def provider_directory_facets(user: CurrentUser):
+    global _FACET_CACHE
     _authorize(user)
     engine = _engine_or_503()
-    try:
-        with engine.connect() as conn:
-            groups = conn.execute(text(
-                "SELECT specialty, count(*) FROM provider_directory WHERE status = 'ACTIVE' "
-                "GROUP BY specialty ORDER BY specialty"
-            )).all()
-            specialties = [row[0] for row in groups]
-            estimate = sum(row[1] for row in groups)
-            states = conn.execute(text(
-                "SELECT state_code FROM provider_directory WHERE status = 'ACTIVE' GROUP BY state_code ORDER BY state_code"
-            )).scalars().all()
-        return {"estimated_total": int(estimate), "specialties": specialties,
-                "states": states, "source": "NPI Registry"}
-    except SQLAlchemyError as exc:
-        raise HTTPException(status_code=503, detail="Provider directory is temporarily unavailable") from exc
+    # Cache only aggregate menu options, never a recruiter's search results.
+    with _FACET_LOCK:
+        if _FACET_CACHE and _FACET_CACHE[0] is engine and time.monotonic() < _FACET_CACHE[1]:
+            return _FACET_CACHE[2]
+        try:
+            with engine.connect() as conn:
+                query = _ACTIVE_OPTIONS if conn.dialect.name == "postgresql" else """
+                    SELECT specialty, state_code, count(*) FROM provider_directory
+                    WHERE status = 'ACTIVE' GROUP BY specialty, state_code
+                """
+                groups = conn.execute(text(query)).all()
+        except SQLAlchemyError as exc:
+            raise HTTPException(status_code=503, detail="Provider directory is temporarily unavailable") from exc
+        result = {"estimated_total": int(sum(r[2] for r in groups)),
+                  "specialties": sorted({r[0] for r in groups if r[0]}),
+                  "states": sorted({r[1] for r in groups if r[1]}), "source": "NPI Registry"}
+        _FACET_CACHE = (engine, time.monotonic() + 120, result)
+        return result
 
 
 @router.post("/contacts/lookup")

@@ -19,7 +19,40 @@ from ..services import credits, quick_sourcer, storage
 router = APIRouter(prefix="/api/data-directory", tags=["data-directory"])
 _STATE = re.compile(r"^[A-Z]{2}$")
 _ZIP = re.compile(r"^\d{5}$")
-_CREDENTIAL = re.compile(r"^[A-Z][A-Z0-9+./-]{1,12}$")
+# Casing alone cannot distinguish a credential from a name or an ICU search.
+_CREDENTIALS = frozenset("""
+    MD DO MBBS RN LPN LVN CNA NP APRN CRNA CNM PA PA-C FNP FNP-C FNP-BC
+    DNP CNS CNP PMHNP PMHNP-BC ARNP CRNP CPNP DPT PT PTA OT OTR OTR/L COTA
+    SLP CCC-SLP RRT CRT RD RDH RDN EMT DMD DDS DPM OD DC RPH PHARMD CPHT
+    PHD PSYD LCSW LMSW LICSW LPC LPCC LCPC LMHC LMFT LSW MSW BCBA RBT
+    BSN MSN ADN LPN/LVN NP-C APN LMT AUD
+""".split())
+_UNITS = frozenset({"ICU", "NICU", "PICU", "PACU", "ER", "OR", "CCU", "CVICU"})
+_ROLE_TERMS = {
+    "RN": ("Registered Nurse", "Registered Nurse (RN)"),
+    "LPN": ("Licensed Practical Nurse", "Licensed Practical Nurse (LPN)"),
+    "LVN": ("Licensed Vocational Nurse", "Licensed Vocational Nurse (LVN)"),
+    "CNA": ("Certified Nursing Assistant", "Certified Nurse Aide"),
+    "NP": ("Nurse Practitioner", "Certified Nurse Practitioner"),
+    "PA": ("Physician Assistant", "Physician Associate"),
+    "CRNA": ("Certified Registered Nurse Anesthetist",),
+    "CNM": ("Certified Nurse Midwife", "Nurse-Midwife"),
+    "PT": ("Physical Therapist", "Physical Therapist (PT)"),
+    "OT": ("Occupational Therapist", "Occupational Therapist (OT)"),
+}
+_ROLE_CODES = {label.casefold(): code for code, labels in _ROLE_TERMS.items() for label in labels}
+_LICENSE_PATTERNS = {
+    "RN": r"\m(registered nurse|RN)\M",
+    "LPN": r"\m(licensed practical nurse|LPN)\M",
+    "LVN": r"\m(licensed vocational nurse|LVN)\M",
+    "CNA": r"\m(certified nursing assistant|certified nurse aide|CNA)\M",
+    "NP": r"\m(nurse practitioner|NP|CNP|CRNP)\M",
+    "PA": r"\m(physician (assistant|associate|asst)|PA)\M",
+    "CRNA": r"\m(nurse anesthetist|CRNA)\M",
+    "CNM": r"\m(nurse[ -]+midwife|CNM)\M",
+    "PT": r"\mphysical therapist\M(?! assistant)",
+    "OT": r"\moccupational therapist\M(?! assistant)",
+}
 _PROFILE_SEARCH = "(coalesce(first_name,'') || ' ' || coalesce(last_name,'') || ' ' || coalesce(specialty,'') || ' ' || coalesce(job_category,'') || ' ' || coalesce(credential,'') || ' ' || coalesce(city,'') || ' ' || coalesce(npi_number,''))"
 _LICENSE_SEARCH = "(coalesce(full_name,'') || ' ' || coalesce(first_name,'') || ' ' || coalesce(last_name,'') || ' ' || coalesce(specialty,'') || ' ' || coalesce(job_category,'') || ' ' || coalesce(profession,'') || ' ' || coalesce(city,''))"
 _FIELDS = """record_type, source_record_key, provider_id, license_record_id,
@@ -73,11 +106,18 @@ def data_specialties(user: CurrentUser, category: str = Query("", max_length=120
     try:
         with engine.connect() as conn:
             conn.execute(text("SET LOCAL statement_timeout = '20000ms'"))
-            values = conn.execute(text('''SELECT specialty FROM public."New_provider_unified"
+            values = conn.execute(text(f'''SELECT specialty FROM (
+                SELECT specialty, count(*) AS n FROM public."New_provider" p
                 WHERE review_status <> 'rejected' AND specialty IS NOT NULL
-                  AND btrim(specialty) <> ''
-                  AND (:category = '' OR job_category = :category)
-                GROUP BY specialty ORDER BY count(*) DESC, specialty LIMIT 250'''),
+                  AND btrim(specialty) <> '' AND (:category = '' OR job_category = :category)
+                  AND {_UNSAFE_SCREEN.format(alias="p")}
+                GROUP BY specialty
+                UNION ALL
+                SELECT specialty, count(*) AS n FROM public."New_provider_license"
+                WHERE review_status <> 'rejected' AND specialty IS NOT NULL
+                  AND btrim(specialty) <> '' AND (:category = '' OR job_category = :category)
+                GROUP BY specialty
+                ) AS matches GROUP BY specialty ORDER BY sum(n) DESC, specialty LIMIT 250'''),
                 {"category": category}).scalars().all()
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Specialties are temporarily unavailable") from exc
@@ -192,17 +232,23 @@ def _authorize(user: CurrentUser) -> None:
 
 
 def _conditions(q, category, specialty, state_code, zip_code, radius_mi, resume, contact, source,
-                min_experience=None, max_experience=None):
-    # Rejected records have source evidence that makes them unsuitable for users.
-    clauses = ["review_status <> 'rejected'",
-               f"(record_type <> 'profile' OR {_UNSAFE_SCREEN.format(alias='u')})"]
+                min_experience=None, max_experience=None, specialty_exact=False, *, kind=None):
+    clauses = ["review_status <> 'rejected'"]
+    # For a single source PostgreSQL can use an indexed anti-join. Keep the
+    # same exclusion for callers that build filters for the combined view.
+    screen = _UNSAFE_SCREEN.format(alias="u")
+    if kind == "profile":
+        clauses.append(screen)
+    elif kind != "license":
+        clauses.append(f"(record_type <> 'profile' OR {screen})")
     params = {}
     if category:
         clauses.append("job_category = :category")
         params["category"] = category
     if specialty:
-        clauses.append("specialty ILIKE :specialty")
-        params["specialty"] = f"%{specialty}%"
+        # A dropdown selects one stored label. Copilot can still send a fragment.
+        clauses.append("specialty = :specialty" if specialty_exact else "specialty ILIKE :specialty")
+        params["specialty"] = specialty if specialty_exact else f"%{_escape_like(specialty)}%"
     if state_code:
         clauses.append("state_code = :state_code")
         params["state_code"] = state_code
@@ -231,12 +277,51 @@ def _conditions(q, category, specialty, state_code, zip_code, radius_mi, resume,
     return clauses, params
 
 
+def _escape_like(value):
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _search_clause(kind, search, params):
+    code = _ROLE_CODES.get(search.casefold(), search.upper())
+    if re.fullmatch(r"[0-9]{10}", search):
+        params["npi"] = search
+        return "npi_number = :npi" if kind == "profile" else "FALSE"
+    if code in _UNITS:
+        params["unit"] = rf"\m{code}\M"
+        return "specialty ~* :unit"
+    if code in _CREDENTIALS:
+        params["code"] = code
+        if kind == "license":
+            if code in _LICENSE_PATTERNS:
+                params["role_pattern"] = _LICENSE_PATTERNS[code]
+                clause = "(coalesce(license_type,'') || ' ' || coalesce(profession,'')) ~* :role_pattern"
+                if code == "RN":
+                    clause += " AND job_category = 'Nursing'"
+                return clause
+            return "(upper(profession) = :code OR upper(license_type) = :code)"
+        if code not in _ROLE_TERMS:
+            return "upper(credential) = :code"
+        params["titles"] = [code, *(s.upper() for s in _ROLE_TERMS[code])]
+        match = ("(upper(credential) = :code OR "
+                 "(credential IS NULL AND upper(headline) = ANY(:titles)))")
+        if code == "RN":
+            match += " AND job_category = 'Nursing'"
+        return match
+    params["term"] = f"%{_escape_like(search)}%"
+    if kind == "profile":
+        return f"{_PROFILE_SEARCH} ILIKE :term"
+    # full_name is only present on the underlying license table.
+    return ('license_record_id IN (SELECT license_record_id FROM public."New_provider_license" '
+            f'WHERE {_LICENSE_SEARCH} ILIKE :term)')
+
+
 @router.get("")
 def search_data(
     user: CurrentUser,
     q: str = Query("", max_length=120),
     category: str = Query("", max_length=120),
-    specialty: str = Query("", max_length=120),
+    specialty: str = Query("", max_length=160),
+    specialty_exact: bool = False,
     state_code: str = Query("", max_length=2),
     zip_code: str = Query("", max_length=5),
     radius_mi: float | None = Query(None, ge=5, le=250),
@@ -252,7 +337,8 @@ def search_data(
     state_code = state_code.upper()
     if state_code and (not _STATE.fullmatch(state_code) or state_code not in _STATES):
         raise HTTPException(422, "Use a two-letter state code")
-    if q and sum(ch.isalnum() for ch in q) < 3 and not (_CREDENTIAL.fullmatch(q) and q == q.upper()):
+    q = q.strip()
+    if q and sum(ch.isalnum() for ch in q) < 3 and q.upper() not in _CREDENTIALS | _UNITS:
         raise HTTPException(422, "Enter at least three letters or a credential")
     if zip_code and not _ZIP.fullmatch(zip_code):
         raise HTTPException(422, "Use a five-digit ZIP code")
@@ -260,9 +346,6 @@ def search_data(
         raise HTTPException(422, "Enter a ZIP code to use distance")
     if cursor and not re.fullmatch(r"(?:p:[0-9a-f-]{36}|l:[0-9]+)", cursor):
         raise HTTPException(422, "Invalid cursor")
-    clauses, params = _conditions(q.strip(), category.strip(), specialty.strip(),
-                                  state_code, zip_code, radius_mi, resume, contact, source,
-                                  min_experience, max_experience)
     # Scan one indexed primary-key range at a time. No full-table COUNT or
     # OFFSET sort is required for the initial page or subsequent pages.
     rows = []
@@ -270,17 +353,16 @@ def search_data(
         with engine.connect() as conn:
             conn.execute(text("SET LOCAL statement_timeout = '30000ms'"))
             if radius_mi is not None:
-                center = conn.execute(text("SELECT lat, lng FROM public.data_zip_centroids WHERE zip = :zip"),
-                                      {"zip": zip_code}).first()
-                if not center:
+                nearby = conn.execute(text('''SELECT z.zip::text FROM public.data_zip_centroids z
+                    JOIN public.data_zip_centroids center ON center.zip = :zip
+                    WHERE z.lat BETWEEN center.lat - :radius / 69.0 AND center.lat + :radius / 69.0
+                      AND 3958.7613 * acos(least(1.0, greatest(-1.0,
+                      sin(radians(center.lat)) * sin(radians(z.lat)) +
+                      cos(radians(center.lat)) * cos(radians(z.lat)) *
+                      cos(radians(z.lng) - radians(center.lng))))) <= :radius'''),
+                    {"zip": zip_code, "radius": radius_mi}).scalars().all()
+                if not nearby:
                     raise HTTPException(422, "This ZIP code has no location coordinates")
-                nearby = conn.execute(text('''SELECT zip::text FROM public.data_zip_centroids
-                    WHERE 3958.7613 * acos(least(1.0, greatest(-1.0,
-                      sin(radians(:lat)) * sin(radians(lat)) +
-                      cos(radians(:lat)) * cos(radians(lat)) *
-                      cos(radians(lng) - radians(:lng))))) <= :radius'''),
-                    {"lat": center.lat, "lng": center.lng, "radius": radius_mi}).scalars().all()
-                params["nearby_zips"] = nearby
             for kind, code, pk in (("profile", "p", "provider_id"),
                                    ("license", "l", "license_record_id")):
                 if source and source != kind:
@@ -288,21 +370,16 @@ def search_data(
                 if cursor and ((cursor[0] == "l" and code == "p") or
                                (cursor[0] == "p" and code == "l" and len(rows) >= limit + 1)):
                     continue
-                filters = clauses + ["record_type = :kind"]
+                filters, params = _conditions(
+                    q, category.strip(), specialty.strip(), state_code, zip_code,
+                    radius_mi, resume, contact, source, min_experience, max_experience,
+                    specialty_exact, kind=kind)
+                if radius_mi is not None:
+                    params["nearby_zips"] = nearby
+                filters.append("record_type = :kind")
                 local = dict(params, kind=kind, take=limit + 1 - len(rows))
-                if q.strip():
-                    search = q.strip()
-                    if _CREDENTIAL.fullmatch(search) and search == search.upper():
-                        filters.append("upper(credential) = :code" if kind == "profile"
-                                       else "upper(profession) = :code")
-                        local["code"] = search
-                    else:
-                        table = '"New_provider"' if kind == "profile" else '"New_provider_license"'
-                        expression = _PROFILE_SEARCH if kind == "profile" else _LICENSE_SEARCH
-                        filters.append(f'''{pk} IN (SELECT {pk} FROM public.{table}
-                                            WHERE {expression} ILIKE :term ESCAPE E'\\\\')''')
-                        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                        local["term"] = f"%{escaped}%"
+                if q:
+                    filters.append(_search_clause(kind, q, local))
                 if cursor and cursor[0] == code:
                     filters.append(f"{pk} > CAST(:after AS {'uuid' if code == 'p' else 'bigint'})")
                     local["after"] = cursor[2:]

@@ -2,7 +2,7 @@
   const S = {
     user:null, profile:null, authMode:"login",
     provider:{q:"", specialty:"", zip:"", radius_mi:"25", state_code:""},
-    providerCache:new Map(), providerInflight:new Map(),
+    providerCache:new Map(), providerInflight:new Map(), facetsLoading:false,
     providerCards:new Map(), releasedContacts:new Map(), directoryContacts:new Map(), providerReq:0, providerAbort:null, providerPendingKey:null,
     providerOffset:0, providerTotal:null, providerEstimate:null, providerEstimateIsLowerBound:false, directoryEstimate:null,
     providerHasNext:false, facetCategories:{},
@@ -1331,16 +1331,13 @@
   }
   async function fetchProviders(params){
     const key = params.toString();
-    if (S.providerCache.has(key)) {
-      const cached = S.providerCache.get(key);
-      S.providerCache.delete(key);
-      S.providerCache.set(key, cached);
-      return cached;
-    }
+    const cached = S.providerCache.get(key);
+    if (cached && cached.until > Date.now()) return cached.data;
     if (S.providerInflight.has(key)) return S.providerInflight.get(key);
     const req = getWithSignal("/api/provider-directory?" + key, S.providerAbort && S.providerAbort.signal)
       .then(d => {
-        S.providerCache.set(key,d);
+        if (S.providerInflight.get(key) !== req) return d;
+        S.providerCache.set(key,{data:d, until:Date.now()+15000});
         if (S.providerCache.size > 50) S.providerCache.delete(S.providerCache.keys().next().value);
         if (S.providerInflight.get(key) === req) S.providerInflight.delete(key);
         return d;
@@ -1502,13 +1499,15 @@
       S.providerPendingKey = requestKey;
     }
     const seq = ++S.providerReq;
-    const needsNetwork = !S.providerCache.has(params.toString());
+    const needsNetwork = !(S.providerCache.get(requestKey)?.until > Date.now());
     if (needsNetwork) {
       const status = $("#provider-loading-status");
       status.classList.remove("hidden", "is-error");
       status.innerHTML = '<span class="spinner sm"></span><strong>Updating providers…</strong><span>New results will appear here.</span>';
       if (S.providerLastData) {
         $("#providers-grid").setAttribute("aria-busy", "true");
+        $("#providers-grid").innerHTML = loadingRow(PROVIDER_COLS, "Updating providers...");
+        $("#providers-pager").innerHTML = "";
         $("#providers-count").textContent = "Updating results…";
       } else {
         $("#providers-grid").innerHTML = loadingRow(PROVIDER_COLS, "Loading providers...");
@@ -1532,6 +1531,7 @@
       // compete with the first provider result request.
       if (!S.facetsLoaded) loadProviderFacets();
     } catch(e) {
+      if (seq !== S.providerReq) return;
       // Superseded provider searches are intentionally aborted when a new
       // filter value starts. Browsers may report this as an AbortError or as
       // the generic "signal is aborted without reason" TypeError. It is not
@@ -1567,7 +1567,8 @@
     }
   }
   async function loadProviderFacets(){
-    if (!isRecruiter() || S.facetsLoaded) return;
+    if (!isRecruiter() || S.facetsLoaded || S.facetsLoading) return;
+    S.facetsLoading = true;
     try {
       const f = await get("/api/provider-directory/facets");
       S.facetsLoaded = true;
@@ -1580,7 +1581,7 @@
       syncProviderControls();
       // Show the table-size estimate without delaying the first result page.
       paintCounts();
-    } catch(e) {}
+    } catch(e) {} finally { S.facetsLoading = false; }
   }
 
   function fieldRow(label, value, hint){
@@ -4145,9 +4146,10 @@
     if (vSignout) vSignout.onclick = () => { setToken(""); setRefresh(""); location.reload(); };
     ["job-q","job-type","job-state"].forEach(id => { const el = $("#" + id); el.addEventListener(id === "job-q" ? "input" : "change", debounce(loadJobs, 250)); });
     $("#provider-q").addEventListener("input", debounce(() => {
+      if (S.provider.q === $("#provider-q").value.trim()) return;
       S.provider.q = $("#provider-q").value.trim();
       providerFilterChanged();
-    }, 300));
+    }, 220));
     $("#provider-specialty").onchange = () => {
       S.provider.specialty = $("#provider-specialty").value;
       providerFilterChanged();
@@ -4205,15 +4207,14 @@
       const el = $("#data-" + key);
       el.addEventListener("input", debounce(() => {
         if (key === "zip") el.value = el.value.replace(/\D/g, "").slice(0,5);
+        if (key === "q" && S.dataFilters.q === el.value.trim()) return;
         S.dataFilters[key === "zip" ? "zip_code" : key] = key === "zip" && el.value.length !== 5 ? "" : el.value.trim();
         if (key === "zip") {
           paintDataRadius();
           S.dataFilters.radius_mi = S.dataFilters.zip_code ? $("#data-radius").value : "";
         }
-        if (key === "q" && el.value && [...el.value].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 3
-            && !/^[A-Z][A-Z0-9+./-]{1,12}$/.test(el.value)) return;
         if (key !== "zip" || !el.value || el.value.length === 5) dataFiltersChanged();
-      }, 350));
+      }, key === "q" ? 220 : 350));
     });
     $("#data-radius").addEventListener("input", e => { $("#data-radius-value").textContent = e.target.value; });
     $("#data-radius").addEventListener("change", e => {
@@ -4223,8 +4224,10 @@
     ["category","specialty","state","resume","contact","source"].forEach(key => {
       $("#data-" + key).onchange = e => {
         S.dataFilters[key === "state" ? "state_code" : key] = e.target.value;
+        if (key === "specialty") S.dataFilters.specialty_exact = e.target.value ? "1" : "";
         if (key === "category") {
           S.dataFilters.specialty = "";
+          S.dataFilters.specialty_exact = "";
           loadDataSpecialties();
         }
         dataFiltersChanged();
@@ -4238,9 +4241,6 @@
       const radius = $("#data-radius");
       paintDataRadius();
       S.dataFilters.radius_mi = S.dataFilters.zip_code ? radius.value : "";
-      const q = S.dataFilters.q;
-      if (q && [...q].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 3
-          && !/^[A-Z][A-Z0-9+./-]{1,12}$/.test(q)) return;
       dataFiltersChanged();
     };
     $("#data-reset").onclick = () => {
@@ -4249,6 +4249,7 @@
       $("#data-radius").value = "25"; $("#data-radius").disabled = true;
       $("#data-radius-value").textContent = "25";
       paintDataRadius();
+      loadDataSpecialties();
       dataFiltersChanged();
     };
     $("#data-select-all").onchange = e => {
@@ -6337,18 +6338,21 @@
   }
   async function loadDataSpecialties(){
     const category = S.dataFilters.category || "";
-    const selected = S.dataFilters.specialty || "";
+    const request = S.specialtyRequest = (S.specialtyRequest || 0) + 1;
     const select = $("#data-specialty");
     select.innerHTML = '<option value="">Loading specialties...</option>';
     try {
       const result = await get("/api/data-directory/specialties?category=" + encodeURIComponent(category));
-      if (category !== (S.dataFilters.category || "")) return;
+      if (request !== S.specialtyRequest || category !== (S.dataFilters.category || "")) return;
+      const selected = S.dataFilters.specialty || "";
       const values = result.specialties || [];
       if (selected && !values.includes(selected)) values.push(selected);
       values.sort((a,b) => a.localeCompare(b));
       select.innerHTML = '<option value="">Any specialty</option>' + values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
       select.value = selected;
     } catch(e) {
+      if (request !== S.specialtyRequest || category !== (S.dataFilters.category || "")) return;
+      const selected = S.dataFilters.specialty || "";
       select.innerHTML = '<option value="">Any specialty</option>' +
         (selected ? `<option value="${esc(selected)}">${esc(selected)}</option>` : "");
       select.value = selected;
@@ -6394,6 +6398,15 @@
     if (S.dataAbort) S.dataAbort.abort();
     S.dataAbort = new AbortController();
     const status = $("#data-loading-status");
+    $("#data-pager").innerHTML = "";
+    $("#data-count").textContent = "";
+    S.dataLastItems = [];
+    if (S.dataFilters.q && [...S.dataFilters.q].filter(ch => /[\p{L}\p{N}]/u.test(ch)).length < 2) {
+      status.classList.add("hidden");
+      $("#data-grid").innerHTML = emptyRow(DATA_COLS, "Keep typing", "Enter a credential or at least three letters.", "fa-search");
+      return;
+    }
+    $("#data-grid").innerHTML = loadingRow(DATA_COLS, "Updating records...");
     status.classList.remove("hidden", "is-error");
     status.innerHTML = '<span class="spinner sm"></span><strong>Loading data…</strong><span>Showing the next page of matching records.</span>';
     const params = new URLSearchParams({limit:"40"});
@@ -6417,6 +6430,11 @@
       $("#data-next").onclick = () => { S.dataBack.push(S.dataCursor); S.dataCursor = d.next_cursor; loadData(); document.querySelector(".main").scrollTo(0,0); };
     } catch(e) {
       if (seq !== S.dataRequest || e.name === "AbortError") return;
+      if (e.status === 422 && e.message === "Enter at least three letters or a credential") {
+        status.classList.add("hidden");
+        $("#data-grid").innerHTML = emptyRow(DATA_COLS, "Keep typing", e.message, "fa-search");
+        return;
+      }
       status.classList.remove("hidden"); status.classList.add("is-error");
       status.innerHTML = `<i class="fas fa-triangle-exclamation"></i><strong>Could not load data.</strong><span>${esc(e.message || "Please retry.")}</span>`;
       $("#data-grid").innerHTML = errorRow(DATA_COLS, "Could not load data");
