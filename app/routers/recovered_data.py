@@ -1,6 +1,7 @@
 """Recruiter directory for the recovered, merged source records in neondb."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from uuid import UUID
@@ -11,9 +12,9 @@ from sqlalchemy import bindparam, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..config import settings
-from ..database import engine
+from ..database import SessionLocal, engine
 from ..deps import CurrentUser, DbSession
-from ..models import AuditLog, COST_REVEAL_CONTACT, RecoveredDataContactLookupJob
+from ..models import AuditLog, COST_REVEAL_CONTACT, Employer, EmployerMember, RecoveredDataContactLookupJob
 from ..services import credits, quick_sourcer, storage
 
 router = APIRouter(prefix="/api/data-directory", tags=["data-directory"])
@@ -137,8 +138,17 @@ def _lookup_payload(job: RecoveredDataContactLookupJob) -> dict:
               "credits_charged": job.credits_charged,
               "credits_remaining": job.credits_remaining}
     if job.status == "completed":
-        result.update(email=job.email, phone=job.phone)
+        result.update(email=job.email, phone=job.phone, name=job.lookup_name)
     return result
+
+
+def _masked_name(value: str | None) -> str:
+    """Return only initials in an unrevealed Data listing."""
+    words = re.findall(r"[^\W\d_]+", value or "", flags=re.UNICODE)
+    if not words:
+        return "Name unavailable"
+    parts = (words[0], words[-1]) if len(words) > 1 else (words[0],)
+    return " ".join(f"{word[0].upper()}." for word in parts)
 
 
 @router.post("/contacts/lookup")
@@ -231,6 +241,144 @@ def data_lookup_records(record_keys: str, user: CurrentUser, db: DbSession):
 def _authorize(user: CurrentUser) -> None:
     if user.role.value not in {"recruiter", "admin"}:
         raise HTTPException(403, "Data is available to recruiters only")
+
+
+def _extension_owner_ids(user: CurrentUser, db: DbSession) -> list[str] | None:
+    """A recruiter sees captures from their own organization; admins see all."""
+    if user.role.value == "admin":
+        return None
+    organization_ids = set(db.scalars(select(Employer.employer_id).where(
+        Employer.owner_user_id == user.user_id)).all())
+    organization_ids.update(db.scalars(select(EmployerMember.employer_id).where(
+        EmployerMember.user_id == user.user_id)).all())
+    owners = {user.user_id}
+    if organization_ids:
+        candidate_owners = set(db.scalars(select(Employer.owner_user_id).where(
+            Employer.employer_id.in_(organization_ids))).all())
+        candidate_owners.update(db.scalars(select(EmployerMember.user_id).where(
+            EmployerMember.employer_id.in_(organization_ids))).all())
+        affiliations: dict[str, set[str]] = {}
+        for uid, org_id in db.execute(select(Employer.owner_user_id, Employer.employer_id).where(
+                Employer.owner_user_id.in_(candidate_owners))):
+            affiliations.setdefault(uid, set()).add(org_id)
+        for uid, org_id in db.execute(select(EmployerMember.user_id, EmployerMember.employer_id).where(
+                EmployerMember.user_id.in_(candidate_owners))):
+            affiliations.setdefault(uid, set()).add(org_id)
+        # Captures lack an organization ID. Do not share a multi-org teammate's
+        # captures with every organization they belong to.
+        owners.update(uid for uid in candidate_owners
+                      if len(affiliations.get(uid, ())) == 1
+                      and next(iter(affiliations[uid])) in organization_ids)
+    return sorted(owners)
+
+
+def _extension_visible(candidate_id: int, user: CurrentUser, db: DbSession) -> bool:
+    owners = _extension_owner_ids(user, db)
+    condition = "" if owners is None else "AND user_id = ANY(:owners)"
+    return bool(db.execute(text(f"""SELECT 1 FROM medhunt.medhunt_ats_routes
+        WHERE candidate_id = :id {condition} LIMIT 1"""),
+        {"id": candidate_id, "owners": owners}).first())
+
+
+def _contact_values(raw: str | None) -> list[str]:
+    try:
+        values = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(values, list):
+        return []
+    return [value.strip() for value in values if isinstance(value, str) and value.strip()]
+
+
+def _search_extension(user: CurrentUser, *, q: str, category: str, specialty: str,
+                      specialty_exact: bool, state_code: str, zip_code: str,
+                      radius_mi: float | None, resume: str, contact: str,
+                      cursor: str, limit: int) -> dict:
+    with SessionLocal() as db:
+        owners = _extension_owner_ids(user, db)
+        filters = ["c.id > :after"]
+        params = {"after": int(cursor[2:]) if cursor else 0, "take": limit + 1,
+                  "owners": owners}
+        if owners is not None:
+            filters.append("r.user_id = ANY(:owners)")
+        if q:
+            filters.append("(c.name ILIKE :term OR c.location ILIKE :term OR c.source_id ILIKE :term OR "
+                           "r.eligibility ILIKE :term)")
+            params["term"] = f"%{_escape_like(q)}%"
+        if category:
+            filters.append("r.eligibility::jsonb->'nexus_classification'->>'offering' = :category")
+            params["category"] = "Advanced Practice" if category == "APP" else category
+        if specialty:
+            field = "r.eligibility::jsonb->'nexus_classification'->>'specialty'"
+            filters.append(f"{field} = :specialty" if specialty_exact else f"{field} ILIKE :specialty")
+            params["specialty"] = specialty if specialty_exact else f"%{_escape_like(specialty)}%"
+        if state_code:
+            filters.append("upper(coalesce(c.location,'')) LIKE :state_pattern")
+            params["state_pattern"] = f"%, {state_code}%"
+        if zip_code:
+            if radius_mi is None:
+                filters.append("c.location LIKE :zip_pattern")
+                params["zip_pattern"] = f"%{zip_code}%"
+            else:
+                nearby = db.execute(text('''SELECT z.zip::text FROM public.data_zip_centroids z
+                    JOIN public.data_zip_centroids center ON center.zip = :zip
+                    WHERE z.lat BETWEEN center.lat - :radius / 69.0 AND center.lat + :radius / 69.0
+                      AND 3958.7613 * acos(least(1.0, greatest(-1.0,
+                      sin(radians(center.lat)) * sin(radians(z.lat)) +
+                      cos(radians(center.lat)) * cos(radians(z.lat)) *
+                      cos(radians(z.lng) - radians(center.lng))))) <= :radius'''),
+                    {"zip": zip_code, "radius": radius_mi}).scalars().all()
+                if not nearby:
+                    raise HTTPException(422, "This ZIP code has no location coordinates")
+                filters.append("substring(c.location from '[0-9]{5}') = ANY(:nearby_zips)")
+                params["nearby_zips"] = nearby
+        if resume == "with":
+            filters.append("resume.id IS NOT NULL")
+        elif resume == "without":
+            filters.append("resume.id IS NULL")
+        if contact == "with":
+            filters.append("(c.emails NOT IN ('','[]') OR c.phones NOT IN ('','[]'))")
+        elif contact == "without":
+            filters.append("(c.emails IN ('','[]') AND c.phones IN ('','[]'))")
+        owner_filter = "" if owners is None else "WHERE user_id = ANY(:owners)"
+        sql = f'''WITH owned AS (
+            SELECT DISTINCT ON (candidate_id) candidate_id, user_id, eligibility
+            FROM medhunt.medhunt_ats_routes
+            {owner_filter}
+            ORDER BY candidate_id, updated DESC
+        )
+        SELECT c.id, c.name, c.location, c.source, c.source_id, c.emails, c.phones,
+               r.eligibility, resume.id AS resume_id
+        FROM medhunt.candidates c
+        JOIN owned r ON r.candidate_id = c.id
+        LEFT JOIN LATERAL (SELECT id FROM medhunt.resumes WHERE candidate_id = c.id
+                           AND storage_provider = 'r2' AND nullif(object_key,'') IS NOT NULL
+                           ORDER BY created DESC, id DESC LIMIT 1) resume ON true
+        WHERE {" AND ".join(filters)} ORDER BY c.id LIMIT :take'''
+        rows = db.execute(text(sql), params).mappings().all()
+    page = []
+    for row in rows[:limit]:
+        try:
+            classification = json.loads(row["eligibility"] or "{}").get("nexus_classification") or {}
+        except (TypeError, ValueError):
+            classification = {}
+        page.append({
+            "record_type": "extension", "source_record_key": f"extension:{row['id']}",
+            "provider_id": f"extension:{row['id']}", "display_name": _masked_name(row["name"]),
+            "credential": classification.get("profession"),
+            "profession": classification.get("profession"),
+            "specialty": classification.get("specialty"),
+            "job_category": ("APP" if classification.get("offering") == "Advanced Practice"
+                             else classification.get("offering")),
+            "city": (row["location"] or "").strip(), "state_code": None, "zip_code": None,
+            "npi_number": row["source_id"] if row["source"] == "npino" else None,
+            "has_resume": row["resume_id"] is not None, "has_source_document": False,
+            "has_email": bool(_contact_values(row["emails"])),
+            "has_phone": bool(_contact_values(row["phones"])),
+            "review_status": "source",
+        })
+    return {"items": page, "has_next": len(rows) > limit,
+            "next_cursor": f"e:{rows[limit - 1]['id']}" if len(rows) > limit else None}
 
 
 def _conditions(q, category, specialty, state_code, zip_code, radius_mi, resume, contact, source,
@@ -329,10 +477,10 @@ def search_data(
     radius_mi: float | None = Query(None, ge=5, le=250),
     resume: str = Query("", pattern="^(|with|without)$"),
     contact: str = Query("", pattern="^(|with|without)$"),
-    source: str = Query("", pattern="^(|profile|license)$"),
+    source: str = Query("", pattern="^(|profile|license|extension)$"),
     min_experience: int | None = Query(None, ge=0, le=80),
     max_experience: int | None = Query(None, ge=0, le=80),
-    cursor: str = Query("", max_length=50),
+    cursor: str = Query("", max_length=90),
     limit: int = Query(40, ge=1, le=60),
 ):
     _authorize(user)
@@ -346,8 +494,59 @@ def search_data(
         raise HTTPException(422, "Use a five-digit ZIP code")
     if radius_mi is not None and not zip_code:
         raise HTTPException(422, "Enter a ZIP code to use distance")
-    if cursor and not re.fullmatch(r"(?:p:[0-9a-f-]{36}|l:[0-9]+)", cursor):
+    if cursor and not re.fullmatch(r"(?:p:[0-9a-f-]{36}|l:[0-9]+|e:[0-9]+|m:(?:0|[0-9]+):(?:0|p:[0-9a-f-]{36}|l:[0-9]+))", cursor):
         raise HTTPException(422, "Invalid cursor")
+    if not source:
+        # Reserve rows for both sources so neither sits behind thousands of
+        # pages from the other source after removing the record-type filter.
+        if cursor and not cursor.startswith("m:"):
+            raise HTTPException(422, "Invalid combined cursor")
+        _, extension_after, recovered_after = cursor.split(":", 2) if cursor else ("m", "", "")
+        extension_active = extension_after != "0" and min_experience is None and max_experience is None
+        recovered_active = recovered_after != "0"
+        extension_page = {"items": [], "has_next": False, "next_cursor": None}
+        if extension_active:
+            try:
+                extension_page = _search_extension(
+                    user, q=q, category=category.strip(), specialty=specialty.strip(),
+                    specialty_exact=specialty_exact, state_code=state_code,
+                    zip_code=zip_code, radius_mi=radius_mi, resume=resume,
+                    contact=contact, cursor=f"e:{extension_after}" if extension_after else "",
+                    limit=min(10, limit) if recovered_active else limit)
+            except SQLAlchemyError as exc:
+                raise HTTPException(503, "Extension directory is temporarily unavailable") from exc
+        recovered_page = {"items": [], "has_next": False, "next_cursor": None}
+        if recovered_active:
+            remaining = limit - len(extension_page["items"])
+            if remaining:
+                recovered_page = search_data(
+                    user=user, q=q, category=category, specialty=specialty,
+                    specialty_exact=specialty_exact, state_code=state_code,
+                    zip_code=zip_code, radius_mi=radius_mi, resume=resume, contact=contact,
+                    source="recovered", min_experience=min_experience,
+                    max_experience=max_experience, cursor=recovered_after, limit=remaining)
+            else:
+                recovered_page = {"items": [], "has_next": True,
+                                  "next_cursor": recovered_after or "p:00000000-0000-0000-0000-000000000000"}
+        extension_next = extension_page["next_cursor"].split(":", 1)[1] if extension_page["has_next"] else "0"
+        recovered_next = recovered_page["next_cursor"] if recovered_page["has_next"] else "0"
+        has_next = extension_page["has_next"] or recovered_page["has_next"]
+        return {"items": extension_page["items"] + recovered_page["items"],
+                "has_next": has_next,
+                "next_cursor": f"m:{extension_next}:{recovered_next}" if has_next else None}
+    if source == "extension":
+        if cursor and not cursor.startswith("e:"):
+            raise HTTPException(422, "Invalid extension cursor")
+        try:
+            return _search_extension(user, q=q, category=category.strip(), specialty=specialty.strip(),
+                                     specialty_exact=specialty_exact, state_code=state_code,
+                                     zip_code=zip_code, radius_mi=radius_mi, resume=resume,
+                                     contact=contact, cursor=cursor, limit=limit)
+        except SQLAlchemyError as exc:
+            raise HTTPException(503, "Extension directory is temporarily unavailable") from exc
+    if cursor.startswith(("e:", "m:")):
+        raise HTTPException(422, "Invalid cursor for this source")
+    recovered_source = "" if source == "recovered" else source
     # Scan one indexed primary-key range at a time. No full-table COUNT or
     # OFFSET sort is required for the initial page or subsequent pages.
     rows = []
@@ -367,14 +566,14 @@ def search_data(
                     raise HTTPException(422, "This ZIP code has no location coordinates")
             for kind, code, pk in (("profile", "p", "provider_id"),
                                    ("license", "l", "license_record_id")):
-                if source and source != kind:
+                if recovered_source and recovered_source != kind:
                     continue
                 if cursor and ((cursor[0] == "l" and code == "p") or
                                (cursor[0] == "p" and code == "l" and len(rows) >= limit + 1)):
                     continue
                 filters, params = _conditions(
                     q, category.strip(), specialty.strip(), state_code, zip_code,
-                    radius_mi, resume, contact, source, min_experience, max_experience,
+                    radius_mi, resume, contact, recovered_source, min_experience, max_experience,
                     specialty_exact, kind=kind)
                 if radius_mi is not None:
                     params["nearby_zips"] = nearby
@@ -397,6 +596,7 @@ def search_data(
     for row in page:
         row["provider_id"] = str(row["provider_id"]) if row["provider_id"] else None
         # Never return contact values or raw storage locations in a listing.
+        row["display_name"] = _masked_name(row["display_name"])
         row.pop("first_name", None)
         row.pop("last_name", None)
     last = page[-1] if page else None
@@ -514,7 +714,7 @@ def data_contact(provider_id: str, request: Request, user: CurrentUser, db: DbSe
     _authorize(user)
     if not re.fullmatch(r"[0-9a-f-]{36}", provider_id):
         raise HTTPException(404, "Record not found")
-    row = db.execute(text(f'''SELECT email, phone, resume_url,
+    row = db.execute(text(f'''SELECT first_name, last_name, email, phone, resume_url,
                                     ('short_source_document'=ANY(coalesce(quality_flags,ARRAY[]::text[]))) AS short_source
                              FROM public."New_provider" AS p
                              WHERE provider_id = :id AND review_status <> 'rejected'
@@ -537,10 +737,71 @@ def data_contact(provider_id: str, request: Request, user: CurrentUser, db: DbSe
                     entity_type="recovered_profile", entity_id=provider_id,
                     ip_address=request.client.host if request.client else None))
     db.commit()
-    return {"email": row["email"], "phone": row["phone"],
+    name = " ".join(part.strip() for part in (row["first_name"], row["last_name"]) if part and part.strip())
+    return {"name": name or None, "email": row["email"], "phone": row["phone"],
             "has_resume": bool(row["resume_url"] and not row["short_source"]),
             "has_source_document": bool(row["resume_url"] and row["short_source"]),
             "credits_charged": charge.get("cost", 0), "credits_remaining": charge.get("balance")}
+
+
+@router.post("/extension/contact/{candidate_id}")
+def extension_contact(candidate_id: int, request: Request, user: CurrentUser, db: DbSession):
+    _authorize(user)
+    if not _extension_visible(candidate_id, user, db):
+        raise HTTPException(404, "Record not found")
+    row = db.execute(text("""SELECT name, emails, phones FROM medhunt.candidates
+        WHERE id = :id"""), {"id": candidate_id}).mappings().first()
+    if not row:
+        raise HTTPException(404, "Record not found")
+    emails, phones = _contact_values(row["emails"]), _contact_values(row["phones"])
+    has_resume = bool(db.execute(text("""SELECT 1 FROM medhunt.resumes
+        WHERE candidate_id = :id AND storage_provider = 'r2'
+          AND nullif(object_key,'') IS NOT NULL LIMIT 1"""), {"id": candidate_id}).first())
+    if not (emails or phones or has_resume):
+        raise HTTPException(404, "No contact or resume on file")
+    charge = {"cost": 0, "balance": None}
+    if settings.credits_enabled:
+        try:
+            charge = credits.charge(db, user.user_id, COST_REVEAL_CONTACT,
+                entity_type="medhunt_candidate", entity_id=str(candidate_id),
+                idempotency_key=f"data-extension:{user.user_id}:{candidate_id}",
+                note="Extension candidate contact reveal")
+        except credits.InsufficientCredits as exc:
+            raise HTTPException(402, f"You need {exc.needed} credit(s) and have {exc.balance}.") from exc
+    db.add(AuditLog(actor_user_id=user.user_id, action="extension_contact_released",
+        entity_type="medhunt_candidate", entity_id=str(candidate_id),
+        ip_address=request.client.host if request.client else None))
+    db.commit()
+    return {"name": row["name"], "email": emails[0] if emails else None,
+            "phone": phones[0] if phones else None, "has_resume": has_resume,
+            "credits_charged": charge.get("cost", 0), "credits_remaining": charge.get("balance")}
+
+
+@router.get("/extension/resume/{candidate_id}")
+def extension_resume(candidate_id: int, user: CurrentUser, db: DbSession):
+    _authorize(user)
+    if not _extension_visible(candidate_id, user, db):
+        raise HTTPException(404, "Record not found")
+    if (settings.credits_enabled and user.role.value != "admin" and
+            not credits.already_charged(db, f"data-extension:{user.user_id}:{candidate_id}")):
+        raise HTTPException(403, "Reveal this record's contact first to view its resume")
+    row = db.execute(text("""SELECT object_key, bucket FROM medhunt.resumes
+        WHERE candidate_id = :id AND storage_provider = 'r2'
+          AND nullif(object_key,'') IS NOT NULL
+        ORDER BY created DESC, id DESC LIMIT 1"""),
+        {"id": candidate_id}).mappings().first()
+    if not row:
+        raise HTTPException(404, "No cloud resume on file")
+    if row["bucket"] != settings.s3_bucket or not settings.storage_enabled:
+        raise HTTPException(503, "Resume storage is not configured for this bucket")
+    try:
+        url = storage.presigned_url(row["object_key"], expires=120)
+    except Exception as exc:
+        raise HTTPException(503, "Resume is temporarily unavailable") from exc
+    db.add(AuditLog(actor_user_id=user.user_id, action="extension_resume_opened",
+        entity_type="medhunt_candidate", entity_id=str(candidate_id)))
+    db.commit()
+    return {"url": url}
 
 
 @router.get("/resume/{provider_id}")

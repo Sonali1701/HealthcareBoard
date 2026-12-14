@@ -7,7 +7,7 @@
     providerOffset:0, providerTotal:null, providerEstimate:null, providerEstimateIsLowerBound:false, directoryEstimate:null,
     providerHasNext:false, facetCategories:{},
     providerLastData:null, facetsLoaded:false, activeCounts:null,
-    dataFilters:{q:"",category:"",specialty:"",state_code:"",zip_code:"",radius_mi:"",resume:"",contact:"",source:""},
+    dataFilters:{q:"",category:"",specialty:"",state_code:"",zip_code:"",radius_mi:"",resume:"",contact:""},
     dataCursor:"", dataBack:[], dataRequest:0, dataAbort:null, dataFacetsLoaded:false,
     dataUnlocked:new Map(), dataSelected:new Set(), dataLookupJobs:new Map(), dataLastItems:[], dataLookupPolling:new Set(), aiDataCards:new Map(),
     // Messaging + talent pools
@@ -3662,12 +3662,12 @@
   }
   function copilotApplyToData(filters){
     const keys = ["q", "category", "specialty", "state_code", "zip_code", "radius_mi",
-                  "resume", "contact", "source"];
+                  "resume", "contact"];
     S.dataFilters = Object.fromEntries(keys.map(key => [key, filters[key] == null ? "" : String(filters[key])]));
     S.dataCursor = ""; S.dataBack = [];
     for (const [key, selector] of Object.entries({q:"#data-q", category:"#data-category",
         specialty:"#data-specialty", state_code:"#data-state", zip_code:"#data-zip",
-        resume:"#data-resume", contact:"#data-contact", source:"#data-source"})){
+        resume:"#data-resume", contact:"#data-contact"})){
       const control = $(selector);
       if (control) {
         if (key === "specialty" && S.dataFilters[key] &&
@@ -4218,7 +4218,7 @@
       S.dataFilters.radius_mi = e.target.value;
       if (S.dataFilters.zip_code) dataFiltersChanged();
     });
-    ["category","specialty","state","resume","contact","source"].forEach(key => {
+    ["category","specialty","state","resume","contact"].forEach(key => {
       $("#data-" + key).onchange = e => {
         S.dataFilters[key === "state" ? "state_code" : key] = e.target.value;
         if (key === "specialty") S.dataFilters.specialty_exact = e.target.value ? "1" : "";
@@ -4242,7 +4242,7 @@
     };
     $("#data-reset").onclick = () => {
       Object.keys(S.dataFilters).forEach(k => S.dataFilters[k] = "");
-      ["q","category","specialty","state","zip","resume","contact","source"].forEach(k => $("#data-" + k).value = "");
+      ["q","category","specialty","state","zip","resume","contact"].forEach(k => $("#data-" + k).value = "");
       $("#data-radius").value = "25"; $("#data-radius").disabled = true;
       $("#data-radius-value").textContent = "25";
       paintDataRadius();
@@ -4255,7 +4255,8 @@
     };
     $("#data-bulk-clear").onclick = () => { S.dataSelected.clear(); repaintDataRows(); };
     $("#data-bulk-find-contact").onclick = () => findDataContacts(
-      [...S.dataSelected].filter(k => !["queued","processing","completed"].includes(S.dataLookupJobs.get(k)?.status)));
+      [...S.dataSelected].filter(k => !k.startsWith("extension:") &&
+        !["queued","processing","completed"].includes(S.dataLookupJobs.get(k)?.status)));
     const resetBtn = $("#search-reset");
     if (resetBtn) resetBtn.onclick = () => {
       S.provider = {q:"", specialty:"", zip:"", radius_mi:"25", state_code:""};
@@ -6356,16 +6357,17 @@
     }
   }
   function dataRow(p){
-    const name = clean(p.display_name) || "Name unavailable";
-    const loc = [p.city, p.state_code, p.zip_code].filter(Boolean).join(", ");
     const unlocked = S.dataUnlocked.get(p.provider_id);
     const lookup = S.dataLookupJobs.get(p.source_record_key);
+    const nameLocked = !unlocked?.name && !(lookup?.status === "completed" && lookup.name);
+    const name = clean(unlocked?.name || (lookup?.status === "completed" ? lookup.name : null) || p.display_name) || "Name unavailable";
+    const loc = [p.city, p.state_code, p.zip_code].filter(Boolean).join(", ");
     let contact;
     if (unlocked) {
       const lines = [unlocked.email ? `<a href="mailto:${esc(unlocked.email)}">${esc(unlocked.email)}</a>` : "",
                      unlocked.phone ? `<a href="tel:${esc(unlocked.phone)}">${esc(unlocked.phone)}</a>` : ""].filter(Boolean);
       contact = lines.length ? lines.join("<br>") : '<span class="cell-none">No contact on file</span>';
-    } else if (p.record_type === "profile" && (p.has_email || p.has_phone || p.has_resume || p.has_source_document)) {
+    } else if (["profile", "extension"].includes(p.record_type) && (p.has_email || p.has_phone || p.has_resume || p.has_source_document)) {
       contact = `<button class="reveal-btn" data-data-reveal="${esc(p.provider_id)}"><i class="fas fa-unlock-keyhole"></i>Reveal</button>`;
     } else if (lookup && lookup.status === "completed") {
       contact = [lookup.email ? `<a href="mailto:${esc(lookup.email)}">${esc(lookup.email)}</a>` : "",
@@ -6373,7 +6375,7 @@
     } else {
       const pending = lookup && ["queued","processing"].includes(lookup.status);
       const label = pending ? "Searching…" : lookup && ["failed","not_found"].includes(lookup.status) ? "Try again" : "Find contact";
-      contact = S.features.contact_lookup
+      contact = S.features.contact_lookup && p.record_type !== "extension"
         ? `<button class="reveal-btn" data-data-lookup="${esc(p.source_record_key)}" ${pending ? "disabled" : ""}><i class="fas fa-magnifying-glass"></i>${label}</button>`
         : '<span class="cell-none">No contact on file</span>';
     }
@@ -6383,10 +6385,10 @@
           ? `<button class="btn ghost small" data-data-resume="${esc(p.provider_id)}">${documentLabel}</button>`
           : `<span class="muted">Reveal to view</span>`)
       : '<span class="cell-none">No résumé</span>';
-    return `<tr data-data-key="${esc(p.source_record_key)}"><td><input class="data-row-check" type="checkbox" data-data-pick="${esc(p.source_record_key)}" ${S.dataSelected.has(p.source_record_key) ? "checked" : ""} aria-label="Select ${esc(name)}"></td><td><div class="cell-name">${esc(name)}</div>${p.npi_number ? `<div class="cell-sub">NPI ${esc(p.npi_number)}</div>` : ""}</td>
+    return `<tr data-data-key="${esc(p.source_record_key)}"><td><input class="data-row-check" type="checkbox" data-data-pick="${esc(p.source_record_key)}" ${S.dataSelected.has(p.source_record_key) ? "checked" : ""} aria-label="Select ${esc(name)}"></td><td><div class="cell-name">${esc(name)}${nameLocked ? '<i class="fas fa-lock name-lock" title="Reveal contact to see the full name" aria-label="Full name locked"></i>' : ""}</div>${p.npi_number ? `<div class="cell-sub">NPI ${esc(p.npi_number)}</div>` : ""}</td>
       <td>${esc(p.credential || p.profession || p.license_type) || "—"}</td>
       <td>${esc(p.specialty) || "—"}</td><td>${esc(p.job_category) || "—"}</td>
-      <td>${esc(loc) || "—"}</td><td><span class="badge">${p.record_type === "license" ? "License" : "Profile"}</span></td>
+      <td>${esc(loc) || "—"}</td><td><span class="badge">${p.record_type === "license" ? "License" : p.record_type === "extension" ? "Extension" : "Profile"}</span></td>
       <td>${resume}</td><td>${contact}</td></tr>`;
   }
   async function loadData(){
@@ -6445,7 +6447,11 @@
   }
   async function revealData(id){
     try {
-      const d = await post(`/api/data-directory/contact/${encodeURIComponent(id)}`, {});
+      const extensionId = id.startsWith("extension:") ? id.slice("extension:".length) : null;
+      const endpoint = extensionId
+        ? `/api/data-directory/extension/contact/${encodeURIComponent(extensionId)}`
+        : `/api/data-directory/contact/${encodeURIComponent(id)}`;
+      const d = await post(endpoint, {});
       S.dataUnlocked.set(id,d);
       $$("#data-grid tr").forEach(row => {
         const btn = row.querySelector(`[data-data-reveal="${id}"]`);
@@ -6460,11 +6466,23 @@
           }
         }
       });
+      repaintDataRows();
       refreshAiDataRows();
       if (d.credits_remaining != null) refreshCredits();
     } catch(e) { toast(e.message || "Could not reveal this record.", {kind:"err"}); }
   }
   async function viewDataResume(id){
+    if (id.startsWith("extension:")) {
+      const tab = window.open("about:blank", "_blank");
+      try {
+        const d = await get(`/api/data-directory/extension/resume/${encodeURIComponent(id.slice("extension:".length))}`);
+        if (tab) tab.location.href = d.url; else window.location.href = d.url;
+      } catch(e) {
+        if (tab) tab.close();
+        toast(e.message || "Could not open résumé.", {kind:"err"});
+      }
+      return;
+    }
     $("#modal-root").innerHTML = `<div class="modal"><div class="modal-card resume-modal"><div class="modal-head"><strong>Resume</strong><button class="icon-btn" data-close-modal><i class="fas fa-xmark"></i></button></div><div class="modal-body">${loading("Loading resume...")}</div></div></div>`;
     try {
       const d = await get(`/api/data-directory/resume/${encodeURIComponent(id)}`);
@@ -6506,7 +6524,8 @@
     const count = S.dataSelected.size;
     $("#data-bulk-count").textContent = count ? `${count} selected` : "";
     $("#data-bulk-clear").classList.toggle("hidden", !count);
-    const eligible = [...S.dataSelected].filter(k => !["queued","processing","completed"].includes(S.dataLookupJobs.get(k)?.status));
+    const eligible = [...S.dataSelected].filter(k => !k.startsWith("extension:") &&
+      !["queued","processing","completed"].includes(S.dataLookupJobs.get(k)?.status));
     const button = $("#data-bulk-find-contact");
     button.classList.toggle("hidden", !S.features.contact_lookup || !eligible.length);
     button.innerHTML = `<i class="fas fa-magnifying-glass"></i>Find contacts (${eligible.length})`;
@@ -6531,7 +6550,8 @@
   }
   async function restoreDataLookupStatuses(items){
     try {
-      const keys = items.map(p => p.source_record_key).join(",");
+      const keys = items.filter(p => p.record_type !== "extension").map(p => p.source_record_key).join(",");
+      if (!keys) return;
       const response = await get(`/api/data-directory/contacts/lookup/records?record_keys=${encodeURIComponent(keys)}`);
       (response.jobs || []).forEach(job => S.dataLookupJobs.set(job.record_key,job));
       repaintDataRows();
