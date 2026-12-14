@@ -79,6 +79,7 @@ _UNSAFE_SCREEN = """NOT EXISTS (
 
 _CATEGORIES = (
     "APP", "Allied", "Allied Health & Technicians", "Chiropractic", "Dental",
+    "Healthcare Administration & Support", "Integrative Health",
     "Mental & Behavioral Health", "Mental & Behavioural Health", "Nursing",
     "Nutrition", "Optometry", "Pharmacy", "Physician", "Podiatry",
     "Social Work & Community Services", "Therapy",

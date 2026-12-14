@@ -11,6 +11,8 @@ import io
 import re
 from pathlib import Path
 
+from app.importers.directory_fields import is_clinical_city_label
+
 # --- Domain vocabularies --------------------------------------------------
 
 PROFESSIONS = {
@@ -303,7 +305,7 @@ def is_real_name(first, last) -> bool:
     résumé word, or a run-on concatenation (e.g. 'Registerednursefor',
     'Organizedandprofessional') — so we don't have to enumerate bad names.
     """
-    if _nonperson_label(first, last):
+    if re.search(r"[0-9@<>|_=]", f"{first or ''} {last or ''}") or _nonperson_label(first, last):
         return False
     f = (first or "").strip().lower().strip(".")
     if not f or not any(c.isalpha() for c in f):
@@ -602,6 +604,8 @@ def _bad_name(first: str | None, last: str | None) -> bool:
 
 
 def _title_city(value: str | None) -> str | None:
+    if is_clinical_city_label(value):
+        return None
     city = _clean_text(value)
     if not city or len(city) <= 2:
         return None
