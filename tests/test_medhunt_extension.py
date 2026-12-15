@@ -454,6 +454,22 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
             self.assertEqual(filtered["summary"]["checks"], count)
             self.assertEqual(filtered["activity_total"], count)
 
+    def test_failed_lookup_with_missing_upstream_response_shows_recorded_status(self):
+        event_id = "failed_response_12345678"
+        extension.record_medhunt_enrichment(
+            extension.MedhuntEnrichmentEvent(
+                event_id=event_id, candidate_id="42", status="failed",
+                provider="quick_sourcer", source="indeed", run_id="run-12345",
+            ), self.user, self.db, request(),
+        )
+        with patch.object(extension, "_medhunt_request",
+                          side_effect=HTTPException(404, "Medhunt request failed")):
+            result = analytics.medhunt_event_api_response(event_id, self.user, self.db)
+        self.assertEqual(result["available"], False)
+        self.assertEqual(result["lookup_status"], "failed")
+        self.assertEqual(result["upstream_status"], 404)
+        self.assertIn("did not return a saved API response", result["message"])
+
     def test_org_device_scope_rejects_regular_recruiter(self):
         owner = User(email="owner@example.com", role=UserRole.recruiter,
                      status=UserStatus.active)

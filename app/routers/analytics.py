@@ -473,18 +473,36 @@ def medhunt_event_api_response(event_id: str, user: CurrentUser, db: DbSession,
     meta = event.meta or {}
     if str(meta.get("provider") or "").casefold() != "quick_sourcer":
         return {"available": False, "message": "This event did not use Quick Sourcer."}
+    recorded_status = str(meta.get("status") or "").strip().lower().replace("-", "_")
+    event_status = ("found" if event.action == MEDHUNT_ENRICHED_ACTION else
+                    "not_found" if recorded_status in {"not_found", "no_match"} else
+                    "failed")
     run_id = str(meta.get("run_id") or "")
     try:
         candidate_id = int(meta.get("candidate_id"))
     except (TypeError, ValueError):
         candidate_id = 0
     if not run_id or candidate_id <= 0:
-        return {"available": False, "message": "This event has no saved lookup reference."}
-    return _medhunt_request("/internal/halo/lookup-response", {
-        "user_id": event.actor_user_id,
-        "run_id": run_id,
-        "candidate_id": candidate_id,
-    })
+        return {"available": False, "lookup_status": event_status,
+                "message": "This event has no saved lookup reference."}
+    try:
+        response = _medhunt_request("/internal/halo/lookup-response", {
+            "user_id": event.actor_user_id,
+            "run_id": run_id,
+            "candidate_id": candidate_id,
+        })
+        if isinstance(response, dict) and not response.get("available"):
+            return {**response, "lookup_status": response.get("lookup_status") or event_status}
+        return response
+    except HTTPException as exc:
+        # The event is stored here, but the response body lives in MedHunt.
+        # A failed lookup may have no saved body there. Keep that distinction
+        # visible rather than turning the event into a generic modal error.
+        message = ("MedHunt did not return a saved API response for this lookup (HTTP 404)."
+                   if exc.status_code == 404 else
+                   f"The saved API response could not be retrieved (MedHunt HTTP {exc.status_code}).")
+        return {"available": False, "lookup_status": event_status,
+                "upstream_status": exc.status_code, "message": message}
 
 
 @router.get("/funnel")

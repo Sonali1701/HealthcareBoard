@@ -5955,7 +5955,11 @@
     try {
       const data = await get(`/api/analytics/medhunt/events/${encodeURIComponent(eventId)}/response${params}`);
       if (!data.available){
-        adminModal("Quick Sourcer lookup details", emptyState("No response saved for this event", data.error || data.message || ""));
+        const failed = data.lookup_status === "failed";
+        adminModal("Quick Sourcer lookup details", emptyState(
+          failed ? "This lookup failed" : "No API response saved for this event",
+          data.message || "The lookup event was recorded, but its API response is unavailable."
+        ));
         return;
       }
       const summary = quickSourcerResponseSummary(data);
