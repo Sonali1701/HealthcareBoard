@@ -177,6 +177,8 @@ class Settings(BaseSettings):
     ceipal_email: str = ""
     ceipal_password: str = ""
     ceipal_resume_document_field: str = "document_fields.1"
+    ceipal_candidate_pass_url: str = ""
+    ceipal_phone_only_email: str = ""
     # The "get-report-data" URL from the Ceipal Custom Report (the jobs report).
     ceipal_report_url: str = ""
 

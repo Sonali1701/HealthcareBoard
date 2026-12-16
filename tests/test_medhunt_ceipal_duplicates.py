@@ -235,6 +235,69 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
         self.assertEqual(result["applicant_id"], "456")
         self.assertIn({"mobileNumber": "+14155550100"}, [params for _, params in client.calls])
 
+    def test_custom_candidate_pass_uses_unique_placeholder_and_base64_pdf(self):
+        class FakeCustomClient:
+            def post(self, url, **kwargs):
+                self.url = url
+                self.payload = kwargs["json"]
+                self.headers = kwargs["headers"]
+                return httpx.Response(200, json={"status": "success"})
+
+            def get(self, _url, **_kwargs):
+                return httpx.Response(200, json={"count": 1, "results": [{
+                    "applicant_id": "created-123", "mobile_number": "4155550199",
+                }]})
+
+        config = {
+            "candidate_pass_url": "https://api.ceipal.com/savecustomapplicant/test/",
+            "phone_only_email": "phone-only-test+{candidate_id}@example.invalid",
+        }
+        pdf = b"%PDF-1.4 test resume"
+        client = FakeCustomClient()
+        applicant_id = medhunt_ceipal._create_candidate_pass_applicant(client, "token", {
+            "candidate_id": "420667", "name": "Jamie Candidate", "phones": ["4155550199"],
+            "resume_filename": "candidate.pdf", "resume_content_base64": base64.b64encode(pdf).decode(),
+        }, config)
+        expected_alias = hashlib.sha256(b"420667").hexdigest()[:20]
+        self.assertEqual(applicant_id, "created-123")
+        self.assertEqual(client.url, config["candidate_pass_url"])
+        self.assertEqual(client.payload[0]["email_address"],
+                         f"phone-only-test+{expected_alias}@example.invalid")
+        self.assertEqual(client.payload[0]["mobile_number"], "4155550199")
+        self.assertEqual(base64.b64decode(client.payload[0]["resume_content"]), pdf)
+        self.assertEqual(client.headers, {"Authorization": "Bearer token"})
+
+    def test_custom_candidate_pass_timeout_checks_before_retry(self):
+        class FakeCustomClient:
+            def post(self, *_args, **_kwargs):
+                raise httpx.ReadTimeout("Ceipal committed before the response arrived")
+
+            def get(self, _url, **_kwargs):
+                return httpx.Response(200, json={"count": 1, "results": [{
+                    "applicant_id": "created-456", "mobile_number": "4155550199",
+                }]})
+
+        config = {
+            "candidate_pass_url": "https://api.ceipal.com/savecustomapplicant/test/",
+            "phone_only_email": "phone-only-test+{candidate_id}@example.invalid",
+        }
+        applicant_id = medhunt_ceipal._create_candidate_pass_applicant(FakeCustomClient(), "token", {
+            "candidate_id": "420668", "name": "Jamie Candidate", "phones": ["4155550199"],
+        }, config)
+        self.assertEqual(applicant_id, "created-456")
+
+    def test_custom_candidate_pass_rejects_shared_placeholder(self):
+        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "shared email overwrites"):
+            medhunt_ceipal._candidate_pass_email({
+                "candidate_id": "420667", "name": "Jamie Candidate", "phones": ["4155550199"],
+            }, {"phone_only_email": "phone-only-test@example.invalid"})
+
+    def test_custom_candidate_pass_rejects_untrusted_url(self):
+        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "URL is invalid"):
+            medhunt_ceipal._candidate_pass_url({
+                "candidate_pass_url": "https://other.example/savecustomapplicant/test/",
+            })
+
     def test_phone_only_empty_exact_results_allow_create_check(self):
         client = FakeCeipalClient(lambda *_: httpx.Response(200, json={"count": 0, "results": []}))
         self.assertIsNone(medhunt_ceipal._find_existing_applicant(

@@ -55,16 +55,22 @@ def _creation_failure(response: httpx.Response) -> MedhuntCeipalError:
 
 
 def _configuration(configuration: dict | None = None) -> dict:
-    if configuration:
-        return dict(configuration)
-    return {
+    values = {
         "base_url": settings.ceipal_base_url,
         "email": settings.ceipal_email,
         "password": settings.ceipal_password,
         "api_key": settings.ceipal_api_key,
         "resume_document_field": settings.ceipal_resume_document_field,
+        "candidate_pass_url": settings.ceipal_candidate_pass_url,
+        "phone_only_email": settings.ceipal_phone_only_email,
         "enabled": settings.ceipal_enabled,
     }
+    if configuration:
+        # Organization connections are independently enabled and do not store
+        # the global CEIPAL_ENABLED flag.
+        values["enabled"] = True
+        values.update(configuration)
+    return values
 
 
 def _configured(configuration: dict | None = None) -> bool:
@@ -422,6 +428,25 @@ def _form_value(value: str) -> str:
     return json.dumps(str(value), ensure_ascii=False) + ","
 
 
+def _validated_resume(candidate: dict) -> tuple[str, bytes] | None:
+    encoded = str(candidate.get("resume_content_base64") or "")
+    if not encoded:
+        return None
+    filename = Path(str(candidate.get("resume_filename") or "resume.pdf")).name
+    if not filename.lower().endswith(".pdf"):
+        raise MedhuntCeipalError("The Medhunt resume filename must be a PDF.")
+    try:
+        resume = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise MedhuntCeipalError("The Medhunt resume is not valid base64.") from exc
+    if not resume.startswith(b"%PDF") or len(resume) > 15 * 1024 * 1024:
+        raise MedhuntCeipalError("The Medhunt resume is not a valid PDF or is too large.")
+    checksum = str(candidate.get("resume_sha256") or "").lower()
+    if checksum and hashlib.sha256(resume).hexdigest() != checksum:
+        raise MedhuntCeipalError("The Medhunt resume checksum does not match.")
+    return filename, resume
+
+
 def _create_applicant(client: httpx.Client, token: str, candidate: dict,
                       configuration: dict | None = None) -> str:
     name_parts = " ".join(str(candidate.get("name") or "").split()).split()
@@ -452,21 +477,10 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
     # commas (as in the documentation's generated curl example) are rejected
     # as an invalid email by the live API.
     form = {key: value for key, value in fields.items() if value}
-    encoded = str(candidate.get("resume_content_base64") or "")
     file_part = None
-    if encoded:
-        filename = Path(str(candidate.get("resume_filename") or "resume.pdf")).name
-        if not filename.lower().endswith(".pdf"):
-            raise MedhuntCeipalError("The Medhunt resume filename must be a PDF.")
-        try:
-            resume = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise MedhuntCeipalError("The Medhunt resume is not valid base64.") from exc
-        if not resume.startswith(b"%PDF") or not resume or len(resume) > 15 * 1024 * 1024:
-            raise MedhuntCeipalError("The Medhunt resume is not a valid PDF or is too large.")
-        checksum = str(candidate.get("resume_sha256") or "").lower()
-        if checksum and hashlib.sha256(resume).hexdigest() != checksum:
-            raise MedhuntCeipalError("The Medhunt resume checksum does not match.")
+    validated_resume = _validated_resume(candidate)
+    if validated_resume:
+        filename, resume = validated_resume
         document_field = str(
             _configuration(configuration).get("resume_document_field") or "document_fields.1"
         )
@@ -508,6 +522,82 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
     raise MedhuntCeipalError("Ceipal applicant creation outcome is unconfirmed.")
 
 
+def _candidate_pass_url(configuration: dict | None = None) -> str:
+    url = str(_configuration(configuration).get("candidate_pass_url") or "").strip()
+    parsed = urlparse(url)
+    if (parsed.scheme != "https" or parsed.hostname != "api.ceipal.com"
+            or parsed.username or parsed.password or parsed.port
+            or not parsed.path.startswith("/savecustomapplicant")):
+        raise MedhuntCeipalError("Ceipal Candidate Pass URL is invalid.")
+    return url
+
+
+def _candidate_pass_email(candidate: dict, configuration: dict | None = None) -> str:
+    real_email = next((value for value in _values(candidate.get("emails")) if _email_key(value)), "")
+    if real_email:
+        return real_email
+    template = str(_configuration(configuration).get("phone_only_email") or "").strip()
+    if not template:
+        raise MedhuntCeipalError("CEIPAL_PHONE_ONLY_EMAIL is required for phone-only uploads.")
+    if template.count("{candidate_id}") != 1:
+        raise MedhuntCeipalError(
+            "CEIPAL_PHONE_ONLY_EMAIL must contain {candidate_id}; a shared email overwrites Ceipal applicants."
+        )
+    candidate_id = str(candidate.get("candidate_id") or "").strip()
+    if not candidate_id:
+        raise MedhuntCeipalError("Candidate ID is required for a unique Ceipal placeholder email.")
+    digest = hashlib.sha256(candidate_id.encode()).hexdigest()[:20]
+    template = template.replace("{candidate_id}", digest)
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", template):
+        raise MedhuntCeipalError("CEIPAL_PHONE_ONLY_EMAIL must be a valid email or template.")
+    return template
+
+
+def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate: dict,
+                                     configuration: dict | None = None) -> str:
+    name_parts = " ".join(str(candidate.get("name") or "").split()).split()
+    if not name_parts:
+        raise MedhuntCeipalError("Candidate name is required by Ceipal.")
+    phone = next((value for value in _values(candidate.get("wireless_phones")) if _phone_key(value)), "")
+    if not phone:
+        phone = next((value for value in _values(candidate.get("phones")) if _phone_key(value)), "")
+    email = _candidate_pass_email(candidate, configuration)
+    location = str(candidate.get("location") or "").split(",", 1)
+    payload = {
+        "first_name": name_parts[0],
+        "last_name": name_parts[-1] if len(name_parts) > 1 else "",
+        "email_address": email,
+        "mobile_number": phone,
+        "city": location[0].strip() if location else "",
+        "state": location[1].strip() if len(location) > 1 else "",
+    }
+    validated_resume = _validated_resume(candidate)
+    if validated_resume:
+        filename, resume = validated_resume
+        payload["filename"] = filename
+        payload["resume_content"] = base64.b64encode(resume).decode("ascii")
+
+    # This custom endpoint can commit a candidate before its response arrives.
+    # Confirm by a real contact after every response, including a timeout.
+    response = None
+    try:
+        response = client.post(
+            _candidate_pass_url(configuration), json=[payload],
+            headers={"Authorization": f"Bearer {token}"}, timeout=75.0,
+        )
+    except httpx.RequestError:
+        pass
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2)
+        existing = _find_existing_applicant(client, token, candidate, configuration)
+        if existing and existing.get("applicant_id"):
+            return str(existing["applicant_id"])
+    if response is not None and response.is_error:
+        raise _creation_failure(response)
+    raise MedhuntCeipalError("Ceipal Candidate Pass outcome is unconfirmed; check before retrying.")
+
+
 def upload_candidate(candidate: dict, configuration: dict | None = None) -> dict:
     """Check exact contact filters, then create only when no match exists."""
     if not _configured(configuration):
@@ -517,7 +607,10 @@ def upload_candidate(candidate: dict, configuration: dict | None = None) -> dict
         existing = _find_existing_applicant(client, token, candidate, configuration)
         if existing:
             return existing
-        applicant_id = _create_applicant(client, token, candidate, configuration)
+        if str(_configuration(configuration).get("candidate_pass_url") or "").strip():
+            applicant_id = _create_candidate_pass_applicant(client, token, candidate, configuration)
+        else:
+            applicant_id = _create_applicant(client, token, candidate, configuration)
         return {
             "state": "uploaded_to_ceipal",
             "blocked": False,

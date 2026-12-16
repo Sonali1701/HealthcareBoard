@@ -172,9 +172,9 @@ def test_connection(db: Session, integration: AtsOrganizationIntegration) -> dic
         with httpx.Client(timeout=20) as client:
             if provider == "ceipal":
                 response = client.post(
-                    f"{values['base_url'].rstrip('/')}/v1/createAuthtoken",
+                    f"{values['base_url'].rstrip('/')}/v2/createAuthtoken/",
                     json={"email": values["email"], "password": values["password"],
-                          "api_key": values["api_key"]},
+                          "apiKey": values["api_key"]},
                 )
             elif values.get("auth_method") == "static":
                 response = None
