@@ -21,7 +21,8 @@ _LOCK = threading.RLock()
 _COUNTRY_CACHE: tuple[float, list[dict]] | None = None
 _STATE_CACHE: tuple[float, list[dict]] | None = None
 _TOKEN_CACHE: dict[str, tuple[float, str]] = {}
-# This tenant honors an exact primary-email filter. Phone filters are ignored.
+# This tenant honors exact primary-email and mobileNumber filters. Mobile
+# numbers are format-sensitive, so query common representations before create.
 # An incomplete or ignored filter must never authorize a new applicant.
 _CACHE_SECONDS = 30
 _MAX_PAGES = 200
@@ -252,6 +253,18 @@ def _phone_key(value: str) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
+def _phone_search_values(value: str) -> list[str]:
+    raw = str(value or "").strip()
+    digits = _phone_key(raw)
+    if not digits:
+        return []
+    return list(dict.fromkeys((
+        raw, digits, f"+1{digits}", f"1{digits}",
+        f"({digits[:3]}) {digits[3:6]}-{digits[6:]}",
+        f"{digits[:3]}-{digits[3:6]}-{digits[6:]}",
+    )))
+
+
 def _candidate_matches(candidate: dict, applicants: list[dict]) -> dict | None:
     emails = {_email_key(value) for value in _values(candidate.get("emails"))}
     emails.discard("")
@@ -317,16 +330,27 @@ def acquire_duplicate_locks(db, candidate: dict, configuration: dict | None = No
 
 def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
                              configuration: dict | None = None) -> dict | None:
-    """Use CEIPAL's exact primary-email filter; never scan a partial tenant."""
+    """Use CEIPAL's exact contact filters; reject incomplete/ignored results."""
     emails = sorted({_email_key(value) for value in _values(candidate.get("emails"))} - {""})
-    if not emails:
-        raise MedhuntCeipalError(
-            "Candidate has no email address. MedHunt needs an email to check CEIPAL for duplicates and upload this candidate; add one and retry."
-        )
+    phones = sorted({_phone_key(value) for value in (
+        _values(candidate.get("wireless_phones")) + _values(candidate.get("phones"))
+    )} - {""})
+    if not emails and not phones:
+        raise MedhuntCeipalError("Candidate needs an email or phone number for Ceipal upload.")
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     url = _api_url("getApplicantsList", configuration)
-    for email in emails:
-        response = client.get(url, headers=headers, params={"email": email})
+    if emails:
+        queries = [("email", email) for email in emails]
+    else:
+        if len(phones) > 12:
+            raise MedhuntCeipalError("Too many phone numbers to check Ceipal safely.")
+        queries = list(dict.fromkeys(
+            ("mobileNumber", variant)
+            for raw in (_values(candidate.get("wireless_phones")) + _values(candidate.get("phones")))
+            for variant in _phone_search_values(raw)
+        ))
+    for field, value in queries:
+        response = client.get(url, headers=headers, params={field: value})
         if response.is_error or response.is_redirect:
             raise MedhuntCeipalError("Ceipal applicant search failed.")
         try:
@@ -335,11 +359,15 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
         except (ValueError, TypeError) as exc:
             raise MedhuntCeipalError("Ceipal applicant search returned an invalid response.") from exc
         if count > len(rows):
-            raise MedhuntCeipalError("Ceipal email search returned an incomplete result.")
+            raise MedhuntCeipalError("Ceipal contact search returned an incomplete result.")
         # CEIPAL silently ignores unsupported filters. Require every returned
-        # row to match the queried email before trusting a zero or a match.
-        if any(_email_key(row.get("email") or "") != email for row in rows):
+        # row to match the queried contact before trusting a zero or a match.
+        if field == "email" and any(_email_key(row.get("email") or "") != value for row in rows):
             raise MedhuntCeipalError("Ceipal did not apply the email filter.")
+        if field == "mobileNumber" and any(
+            _phone_key(row.get("mobile_number") or "") != _phone_key(value) for row in rows
+        ):
+            raise MedhuntCeipalError("Ceipal did not apply the phone filter.")
         match = _candidate_matches(candidate, rows)
         if match:
             return match
@@ -400,10 +428,6 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
     if not name_parts:
         raise MedhuntCeipalError("Candidate name is required by Ceipal.")
     email = next((value for value in _values(candidate.get("emails")) if _email_key(value)), "")
-    if not email:
-        raise MedhuntCeipalError(
-            "Candidate has no email address. Add an email before uploading to Ceipal."
-        )
     phone = next((value for value in _values(candidate.get("wireless_phones")) if _phone_key(value)), "")
     if not phone:
         phone = next((value for value in _values(candidate.get("phones")) if _phone_key(value)), "")
@@ -474,8 +498,9 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
             return applicant_id
         if response.status_code == 201 and str(body.get("success")) == "1":
             # The live endpoint acknowledges creation without an applicant ID.
-            # Read by exact email to confirm the write and obtain the ID.
-            existing = _find_existing_applicant(client, token, {"emails": [email]}, configuration)
+            # Read by the submitted contact to confirm the write and obtain ID.
+            lookup = {"emails": [email]} if email else {"phones": [phone]}
+            existing = _find_existing_applicant(client, token, lookup, configuration)
             if existing and existing.get("applicant_id"):
                 return str(existing["applicant_id"])
     # The write may have succeeded despite an unrecognizable response. The
@@ -484,7 +509,7 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
 
 
 def upload_candidate(candidate: dict, configuration: dict | None = None) -> dict:
-    """Check exact primary emails, then create only when no match exists."""
+    """Check exact contact filters, then create only when no match exists."""
     if not _configured(configuration):
         raise MedhuntCeipalError("Ceipal applicant integration is not configured.")
     with httpx.Client(timeout=45.0) as client, _LOCK:

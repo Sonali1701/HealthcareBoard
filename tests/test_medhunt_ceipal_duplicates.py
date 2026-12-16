@@ -48,21 +48,21 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
         response = httpx.Response(400, json={"errors": {"standard_fields.email": ["required"]}})
         self.assertIn("standard_fields.email", str(medhunt_ceipal._creation_failure(response)))
 
-    def test_phone_only_candidate_is_not_sent_to_ceipal(self):
+    def test_phone_only_candidate_omits_email_field(self):
         class FakeCreateClient:
             def __init__(self):
                 self.form = None
 
             def post(self, *_args, **kwargs):
                 self.form = kwargs["data"]
-                return httpx.Response(201, json={"success": 1})
+                return httpx.Response(201, json={"applicantId": "phone-only-123"})
 
         client = FakeCreateClient()
-        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "has no email address"):
-            medhunt_ceipal._create_applicant(client, "token", {
-                "name": "Jamie Candidate", "phones": ["4155550199"],
-            })
-        self.assertIsNone(client.form)
+        self.assertEqual(medhunt_ceipal._create_applicant(client, "token", {
+            "name": "Jamie Candidate", "phones": ["4155550199"],
+        }), "phone-only-123")
+        self.assertNotIn("standard_fields.email", client.form)
+        self.assertEqual(client.form["standard_fields.mobile_number"], "4155550199")
 
     def test_auth_accepts_ceipal_xml_token(self):
         class FakeAuthClient:
@@ -219,10 +219,42 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
                 "resume_content_base64": base64.b64encode(b"not a PDF").decode(),
             })
 
-    def test_phone_only_candidate_fails_closed(self):
-        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "has no email address"):
+    def test_phone_only_candidate_checks_exact_phone_variants(self):
+        existing = {"applicant_id": "456", "mobile_number": "+14155550100"}
+
+        def responder(_url, _headers, params):
+            return httpx.Response(200, json={
+                "count": 1 if params.get("mobileNumber") == "+14155550100" else 0,
+                "results": [existing] if params.get("mobileNumber") == "+14155550100" else [],
+            })
+
+        client = FakeCeipalClient(responder)
+        result = medhunt_ceipal._find_existing_applicant(
+            client, "token", {"phones": ["(415) 555-0100"]},
+        )
+        self.assertEqual(result["applicant_id"], "456")
+        self.assertIn({"mobileNumber": "+14155550100"}, [params for _, params in client.calls])
+
+    def test_phone_only_empty_exact_results_allow_create_check(self):
+        client = FakeCeipalClient(lambda *_: httpx.Response(200, json={"count": 0, "results": []}))
+        self.assertIsNone(medhunt_ceipal._find_existing_applicant(
+            client, "token", {"phones": ["(415) 555-0100"]},
+        ))
+        self.assertGreater(len(client.calls), 1)
+
+    def test_phone_only_ignored_filter_fails_closed(self):
+        client = FakeCeipalClient(lambda *_: httpx.Response(200, json={
+            "count": 1, "results": [{"applicant_id": "456", "mobile_number": "9995550100"}],
+        }))
+        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "did not apply the phone filter"):
             medhunt_ceipal._find_existing_applicant(
-                FakeCeipalClient(lambda *_: None), "token", {"phones": ["4155550100"]},
+                client, "token", {"phones": ["4155550100"]},
+            )
+
+    def test_no_contact_candidate_fails_closed(self):
+        with self.assertRaisesRegex(medhunt_ceipal.MedhuntCeipalError, "needs an email or phone"):
+            medhunt_ceipal._find_existing_applicant(
+                FakeCeipalClient(lambda *_: None), "token", {"phones": [], "emails": []},
             )
 
     def test_existing_contact_prevents_create(self):
