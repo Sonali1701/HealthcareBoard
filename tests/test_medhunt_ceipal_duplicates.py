@@ -51,14 +51,21 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
 
     def test_auth_accepts_ceipal_xml_token(self):
         class FakeAuthClient:
-            def post(self, *_args, **_kwargs):
+            def post(self, url, **kwargs):
+                self.url = url
+                self.body = kwargs["json"]
                 return httpx.Response(200, content=b"<root><access_token>test-token</access_token></root>")
 
         config = {
             "base_url": "https://api.ceipal.com", "email": "ats@example.com",
             "password": "secret", "api_key": "key", "enabled": True,
         }
-        self.assertEqual(medhunt_ceipal._token(FakeAuthClient(), config), "test-token")
+        client = FakeAuthClient()
+        self.assertEqual(medhunt_ceipal._token(client, config), "test-token")
+        self.assertEqual(client.url, "https://api.ceipal.com/v2/createAuthtoken/")
+        self.assertEqual(client.body, {
+            "email": "ats@example.com", "password": "secret", "apiKey": "key",
+        })
 
     def test_same_contact_uses_shared_cross_worker_lock(self):
         configuration = {"base_url": "https://api.ceipal.com", "email": "ats@example.com", "api_key": "secret"}
@@ -164,11 +171,13 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
         class FakeCreateClient:
             files = None
             form = None
+            url = None
 
-            def post(self, *_args, **kwargs):
+            def post(self, url, **kwargs):
+                self.url = url
                 self.form = kwargs.get("data")
                 self.files = kwargs.get("files")
-                return httpx.Response(201, json={"applicant_id": "created-123"})
+                return httpx.Response(201, json={"applicantId": "created-123", "statusCode": 201})
 
         pdf = b"%PDF-1.4 test resume"
         client = FakeCreateClient()
@@ -179,6 +188,7 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
             "resume_sha256": hashlib.sha256(pdf).hexdigest(),
         })
         self.assertEqual(applicant_id, "created-123")
+        self.assertEqual(client.url, "https://api.ceipal.com/v2/createApplicant/")
         self.assertEqual(client.form["standard_fields.email"], "jamie@example.com")
         self.assertEqual(client.files["document_fields.1"], ("jamie.pdf", pdf, "application/pdf"))
 

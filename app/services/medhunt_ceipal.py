@@ -54,10 +54,8 @@ def _configured(configuration: dict | None = None) -> bool:
 
 def _api_url(path: str, configuration: dict | None = None) -> str:
     base_url = str(_configuration(configuration).get("base_url") or "https://api.ceipal.com")
-    endpoint = path.lstrip("/")
-    if endpoint.split("/", 1)[0] in {"getApplicantsList", "getCountriesList", "getStatesList"}:
-        endpoint = endpoint.rstrip("/") + "/"
-    return f"{base_url.rstrip('/')}/v1/{endpoint}"
+    endpoint = path.strip("/") + "/"
+    return f"{base_url.rstrip('/')}/v2/{endpoint}"
 
 
 def _token(client: httpx.Client, configuration: dict | None = None) -> str:
@@ -73,11 +71,11 @@ def _token(client: httpx.Client, configuration: dict | None = None) -> str:
         json={
             "email": values["email"],
             "password": values["password"],
-            "api_key": values["api_key"],
+            "apiKey": values["api_key"],
         },
     )
     if response.is_error:
-        raise MedhuntCeipalError("Ceipal authentication failed.")
+        raise MedhuntCeipalError(f"Ceipal authentication failed (HTTP {response.status_code}).")
     try:
         body = response.json()
     except ValueError:
@@ -328,7 +326,7 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
 
 def _location_ids(client: httpx.Client, token: str, state: str,
                   configuration: dict | None = None) -> tuple[str, str]:
-    """Resolve US country/state IDs required by the v1 applicant form."""
+    """Resolve US country/state IDs required by the applicant form."""
     global _COUNTRY_CACHE, _STATE_CACHE
     now = time.time()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
@@ -404,7 +402,7 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
         fields["standard_fields.country"] = country_id
     if state_id:
         fields["standard_fields.state"] = state_id
-    # CEIPAL v1 accepts ordinary form fields. Quoted JSON scalars with trailing
+    # CEIPAL accepts ordinary form fields. Quoted JSON scalars with trailing
     # commas (as in the documentation's generated curl example) are rejected
     # as an invalid email by the live API.
     form = {key: value for key, value in fields.items() if value}
@@ -447,8 +445,8 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
             raise MedhuntCeipalError("Ceipal applicant creation was rejected.")
         nested = body.get("data") if isinstance(body.get("data"), dict) else {}
         applicant_id = str(
-            body.get("applicant_id") or body.get("id")
-            or nested.get("applicant_id") or nested.get("id") or ""
+            body.get("applicantId") or body.get("applicant_id") or body.get("id")
+            or nested.get("applicantId") or nested.get("applicant_id") or nested.get("id") or ""
         )
         if applicant_id:
             return applicant_id
