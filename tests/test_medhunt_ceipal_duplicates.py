@@ -33,6 +33,21 @@ class FakePostgresSession:
 
 
 class MedhuntCeipalDuplicateTests(unittest.TestCase):
+    def test_create_failure_exposes_status_and_redacts_contact(self):
+        response = httpx.Response(422, json={
+            "message": "Invalid email jane@example.com and phone (415) 555-0199",
+        })
+        error = str(medhunt_ceipal._creation_failure(response))
+        self.assertIn("HTTP 422", error)
+        self.assertIn("[email]", error)
+        self.assertIn("[phone]", error)
+        self.assertNotIn("jane@example.com", error)
+        self.assertNotIn("415", error)
+
+    def test_create_failure_reports_validation_fields(self):
+        response = httpx.Response(400, json={"errors": {"standard_fields.email": ["required"]}})
+        self.assertIn("standard_fields.email", str(medhunt_ceipal._creation_failure(response)))
+
     def test_phone_only_candidate_is_not_sent_to_ceipal(self):
         class FakeCreateClient:
             def __init__(self):

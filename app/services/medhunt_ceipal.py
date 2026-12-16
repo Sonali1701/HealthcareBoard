@@ -31,6 +31,28 @@ class MedhuntCeipalError(RuntimeError):
     pass
 
 
+def _creation_failure(response: httpx.Response) -> MedhuntCeipalError:
+    """Keep Ceipal's useful validation reason without exposing contact data."""
+    reason = ""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        for key in ("message", "detail", "error"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                reason = value.strip()
+                break
+        if not reason and isinstance(body.get("errors"), dict):
+            reason = ", ".join(str(key) for key in list(body["errors"])[:3])
+    reason = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email]", reason)
+    reason = re.sub(r"(?<!\w)\+?\d[\d(). -]{7,}\d(?!\w)", "[phone]", reason)
+    reason = re.sub(r"\s+", " ", reason)[:160]
+    suffix = f": {reason}" if reason else ""
+    return MedhuntCeipalError(f"Ceipal applicant creation failed (HTTP {response.status_code}){suffix}.")
+
+
 def _configuration(configuration: dict | None = None) -> dict:
     if configuration:
         return dict(configuration)
@@ -434,7 +456,7 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
         **({"files": file_part} if file_part else {}),
     )
     if response.is_error:
-        raise MedhuntCeipalError("Ceipal applicant creation failed.")
+        raise _creation_failure(response)
     try:
         body = response.json()
     except ValueError:
