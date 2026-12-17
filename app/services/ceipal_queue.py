@@ -93,7 +93,7 @@ class _Progress:
         if self.job.submitted:
             self.job.cursor = 0
 
-    def before_write(self):
+    def before_write(self, *, owner: str = ""):
         # Commit the point of no return BEFORE the network call. A crashed
         # worker leaves a verification job, never a second create attempt.
         self.job.submitted = True
@@ -101,9 +101,28 @@ class _Progress:
         self.job.failures = 0
         self.job.ready_at = utcnow() + timedelta(minutes=3)
         self.log.meta = {**self.log.meta, "state": "verifying", "error": ""}
+        if owner:
+            # Bind readback to the exact owner sent, even across restarts or account edits.
+            self.log.meta["expected_owner_hash"] = hashlib.sha256(owner.encode()).hexdigest()
         self.db.commit()
         self.db.refresh(self.job, with_for_update=True)
         self.deadline = time.monotonic() + 15
+
+    def verify_owner(self, match, ownership):
+        expected = self.log.meta.get("expected_owner_hash")
+        if not expected:
+            return  # Older submissions and standard form uploads.
+        if match["match_count"] != 1 or not match["applicant_id"]:
+            raise ceipal.MedhuntCeipalError("Cannot confirm a unique CEIPAL applicant for ownership.")
+        refs = [value.strip() for value in str(ownership or "").split(",") if value.strip()]
+        if any(hashlib.sha256(ref.encode()).hexdigest() == expected for ref in refs):
+            self.log.meta = {**self.log.meta, "ownership_verified": True}
+            return
+        self.log.meta = {**self.log.meta, "applicant_id": match["applicant_id"], "ownership_verified": False}
+        if not refs and self.job.failures == 0:
+            raise ceipal.RetrySearch("CEIPAL applicant found. Waiting for recruiter ownership.")
+        reason = "does not match the submitting recruiter" if refs else "is blank"
+        raise ceipal.MedhuntCeipalError(f"CEIPAL applicant found, but ownership {reason}. Check the existing record.")
 
 
 def _finish(db, job, log, result):
