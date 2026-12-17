@@ -37,7 +37,7 @@ class CeipalQueueTests(unittest.TestCase):
             "email": "api@example.invalid", "password": "test", "api_key": "test",
             "phone_only_email": "test+{candidate_id}@example.invalid",
         }
-        self.enterContext(patch.dict(ceipal._PASS_SOURCES, clear=True))
+        self.enterContext(patch.dict(ceipal._PASS_LISTS, clear=True))
         self.enterContext(patch.dict(ceipal._OWNER_IDS, clear=True))
         self.search = Mock()
         self.users = Mock(return_value=response([
@@ -52,7 +52,18 @@ class CeipalQueueTests(unittest.TestCase):
         self.client.get.side_effect = get
         self.directory = self.enterContext(patch.object(ceipal, "HTTPSConnection")).return_value
         self.directory.getresponse.return_value.status = 200
-        self.directory.getresponse.return_value.read.return_value = b"[]"
+        self.pass_users = (
+            b'[{"id":28,"email_id":" TEST@example.invalid ","status":"Active"},'
+            b'{"id":29,"email_id":"test@example.invalid","status":"Deleted"},'
+            b'{"id":30,"email_id":"applicant@example.invalid","status":"Active"}]'
+        )
+        self.pass_sources = b'[{"id":18,"name":"MedHunt"}]'
+
+        def read_directory():
+            path = self.directory.request.call_args.args[1]
+            return {"/test/users/": self.pass_users, "/test/sources/": self.pass_sources}[path]
+
+        self.directory.getresponse.return_value.read.side_effect = read_directory
         self.enterContext(patch.object(queue, "_configuration", return_value=self.config))
         self.enterContext(patch.object(ceipal, "_token", return_value="test"))
         self.enterContext(patch.object(ceipal.httpx, "Client")).return_value.__enter__.return_value = self.client
@@ -71,7 +82,6 @@ class CeipalQueueTests(unittest.TestCase):
         self.assertTrue(queue.process_once(self.db))
 
     def test_pass_uses_halo_recruiter_and_source_ids_only_for_new_applicants(self):
-        self.directory.getresponse.return_value.read.return_value = b'[{"id":18,"name":"MedHunt"}]'
         self.users.return_value = response([
             {"id": "CaseSensitive=", "email_id": " TEST@example.invalid ", "status": "Active"},
             {"id": "archived", "email_id": "test@example.invalid", "status": "Deleted"},
@@ -87,10 +97,38 @@ class CeipalQueueTests(unittest.TestCase):
         self.assertTrue(self.db.get(AuditLog, log_id).meta["ownership_verified"])
         payload = self.client.post.call_args.kwargs["json"][0]
         self.assertEqual(payload["source"], 18)
-        self.assertEqual(payload["ownership"], "CaseSensitive=")
+        self.assertEqual(payload["ownership"], "28")
         self.assertNotIn("recruiter_email", payload)
         self.assertEqual(self.users.call_count, 1)
-        self.assertEqual(self.directory.request.call_count, 1)
+        self.assertEqual(self.directory.request.call_count, 2)
+
+    def test_ambiguous_pass_owner_blocks_submission(self):
+        self.pass_users = (
+            b'[{"id":28,"email_id":"test@example.invalid","status":"Active"},'
+            b'{"id":31,"email_id":"test@example.invalid","status":"Active"}]'
+        )
+        self.search.return_value = response()
+        log_id = queue.enqueue(self.db, self.candidate)
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "failed")
+        self.client.post.assert_not_called()
+
+    def test_missing_medhunt_source_blocks_submission(self):
+        self.pass_sources = b"[]"
+        self.search.return_value = response()
+        log_id = queue.enqueue(self.db, self.candidate)
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "failed")
+        self.client.post.assert_not_called()
+
+    def test_pass_directory_outage_retries_before_upload(self):
+        self.directory.getresponse.return_value.status = 503
+        self.search.return_value = response()
+        log_id = queue.enqueue(self.db, self.candidate)
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "retrying")
+        self.assertFalse(self.job(log_id).submitted)
+        self.client.post.assert_not_called()
 
     def test_missing_or_ambiguous_recruiter_blocks_submission(self):
         self.users.return_value = response([
@@ -118,6 +156,10 @@ class CeipalQueueTests(unittest.TestCase):
         self.client.post.assert_not_called()
 
     def test_carter_spelling_and_pagination(self):
+        self.pass_users = (
+            b'[{"id":33,"email_id":"aushtin.carter@radixsol.com","status":"Active"},'
+            b'{"id":34,"email_id":"austin.carter@example.invalid","status":"Active"}]'
+        )
         self.users.side_effect = [
             httpx.Response(200, json={"count": 2, "next": "page2", "page_number": 1, "results": [
                 {"id": "owner-1", "email_id": "aushtin.carter@radixsol.com", "status": "Active"},
@@ -128,8 +170,8 @@ class CeipalQueueTests(unittest.TestCase):
         ]
         actor = {"recruiter_email": "Austin.Carter@radixsol.com"}
         other = {"recruiter_email": "austin.carter@example.invalid"}
-        self.assertEqual(ceipal._pass_attribution(self.client, "token", actor, self.config), {"ownership": "owner-1"})
-        self.assertEqual(ceipal._pass_attribution(self.client, "token", other, self.config), {"ownership": "owner-2"})
+        self.assertEqual(ceipal._pass_attribution(self.client, "token", actor, self.config), ({"ownership": "33", "source": 18}, "owner-1"))
+        self.assertEqual(ceipal._pass_attribution(self.client, "token", other, self.config), ({"ownership": "34", "source": 18}, "owner-2"))
         self.assertEqual(self.users.call_count, 2)
         self.assertEqual(self.users.call_args.kwargs["params"], {"page": 2})
 
@@ -140,10 +182,10 @@ class CeipalQueueTests(unittest.TestCase):
             response([{"id": "owner2", "email_id": "test@example.invalid", "status": "Active"}]),
         ]
         actor = {"recruiter_email": "test@example.invalid"}
-        self.assertEqual(ceipal._pass_attribution(self.client, "first", actor, self.config), {"ownership": "owner1"})
+        self.assertEqual(ceipal._pass_attribution(self.client, "first", actor, self.config), ({"ownership": "28", "source": 18}, "owner1"))
         with self.assertRaises(ceipal.RetrySearch):
             ceipal._pass_attribution(self.client, "other", actor, self.config)
-        self.assertEqual(ceipal._pass_attribution(self.client, "other", actor, self.config), {"ownership": "owner2"})
+        self.assertEqual(ceipal._pass_attribution(self.client, "other", actor, self.config), ({"ownership": "28", "source": 18}, "owner2"))
 
     def test_blank_owner_then_correct_after_restart_does_not_repost(self):
         log_id = queue.enqueue(self.db, self.candidate)

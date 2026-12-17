@@ -102,7 +102,7 @@ class _Progress:
         self.job.ready_at = utcnow() + timedelta(minutes=3)
         self.log.meta = {**self.log.meta, "state": "verifying", "error": ""}
         if owner:
-            # Bind readback to the exact owner sent, even across restarts or account edits.
+            # Keep the recruiter's v2 ID hash for readback across restarts or account edits.
             self.log.meta["expected_owner_hash"] = hashlib.sha256(owner.encode()).hexdigest()
         self.db.commit()
         self.db.refresh(self.job, with_for_update=True)

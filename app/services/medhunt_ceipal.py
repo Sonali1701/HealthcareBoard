@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from contextlib import closing
 from http.client import HTTPException, HTTPSConnection
 import hashlib
@@ -27,9 +26,8 @@ _LOCK = threading.RLock()
 _COUNTRY_CACHE: tuple[float, list[dict]] | None = None
 _STATE_CACHE: tuple[float, list[dict]] | None = None
 _TOKEN_CACHE: dict[str, tuple[float, str]] = {}
-_PASS_SOURCES: dict[str, tuple[float, int | None]] = {}
+_PASS_LISTS: dict[tuple[str, str], tuple[float, dict[str, int]]] = {}
 _OWNER_IDS: dict[str, tuple[float, dict[str, str]]] = {}
-_logger = logging.getLogger("halo.ceipal")
 # This tenant honors exact primary-email and mobileNumber filters. Mobile
 # numbers are format-sensitive, so query common representations before create.
 # An incomplete or ignored filter must never authorize a new applicant.
@@ -636,17 +634,19 @@ def _candidate_pass_email(candidate: dict, configuration: dict | None = None) ->
     return template
 
 
-def _pass_source(api_key: str) -> int | None:
-    """Candidate Pass uses the numeric source ID from its custom directory."""
-    cache_key = hashlib.sha256(api_key.encode()).hexdigest()
-    cached = _PASS_SOURCES.get(cache_key)
+def _pass_directory(api_key: str, kind: str) -> dict[str, int]:
+    """Return only unambiguous source names or active recruiter emails for this tenant."""
+    cache_key = (hashlib.sha256(api_key.encode()).hexdigest(), kind)
+    cached = _PASS_LISTS.get(cache_key)
     if cached and cached[0] > time.monotonic():
         return cached[1]
 
-    # The custom URL contains the key. Avoid redirects and request-URL logging.
+    # Candidate Pass embeds the key in the URL. Use a fixed host and avoid
+    # automatic redirects and HTTP client request-URL logging.
+    matches: dict[str, set[int]] = {}
     try:
         with closing(HTTPSConnection("api.ceipal.com", timeout=5)) as connection:
-            connection.request("GET", f"/{api_key}/sources/")
+            connection.request("GET", f"/{api_key}/{kind}/")
             response = connection.getresponse()
             if response.status == 429:
                 _rate_limited(response.getheader("Retry-After", ""))
@@ -655,18 +655,21 @@ def _pass_source(api_key: str) -> int | None:
             rows = json.loads(response.read())
         if not isinstance(rows, list):
             raise ValueError("Invalid directory")
-        ids = {
-            int(row["id"]) for row in rows
-            if isinstance(row, dict) and str(row.get("name")).strip().casefold() == "medhunt"
-            and str(row.get("id")).isdecimal() and int(row["id"]) > 0
-        }
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if kind == "users" and str(row.get("status")).strip().casefold() != "active":
+                continue
+            field = "email_id" if kind == "users" else "name"
+            name = str(row.get(field) or "").strip().casefold()
+            raw_id = str(row.get("id") or "")
+            if name and raw_id.isdecimal() and int(raw_id) > 0:
+                matches.setdefault(name, set()).add(int(raw_id))
     except (HTTPException, OSError, ValueError):
-        _logger.warning("CEIPAL source directory unavailable. Using the account default.")
-        _PASS_SOURCES[cache_key] = (time.monotonic() + 30, None)
-        return None
-    source = next(iter(ids)) if len(ids) == 1 else None
-    _PASS_SOURCES[cache_key] = (time.monotonic() + 300, source)
-    return source
+        raise RetrySearch(f"CEIPAL {kind} directory temporarily unavailable.") from None
+    unique = {name: next(iter(ids)) for name, ids in matches.items() if len(ids) == 1}
+    _PASS_LISTS[cache_key] = (time.monotonic() + 300, unique)
+    return unique
 
 
 def _active_owner_ids(client: httpx.Client, token: str, configuration: dict | None) -> dict[str, str]:
@@ -720,10 +723,11 @@ def _active_owner_ids(client: httpx.Client, token: str, configuration: dict | No
     return owners
 
 
-def _pass_attribution(client, token, candidate, configuration) -> dict[str, int | str]:
+def _pass_attribution(client, token, candidate, configuration) -> tuple[dict[str, int | str], str]:
+    """Return Candidate Pass fields and the corresponding v2 owner for readback."""
     recruiter = str(candidate.get("recruiter_email") or "").strip().casefold()
     if not recruiter and not candidate.get("user_id"):
-        return {}  # Legacy direct calls have no submitting Halo user.
+        return {}, ""  # Legacy direct calls have no submitting Halo user.
     values = _configuration(configuration)
     if str(values.get("base_url") or "").rstrip("/").casefold() != "https://api.ceipal.com":
         raise MedhuntCeipalError("Check the CEIPAL account before assigning ownership.")
@@ -732,13 +736,17 @@ def _pass_attribution(client, token, candidate, configuration) -> dict[str, int 
     owner = _active_owner_ids(client, token, configuration).get(recruiter)
     if not owner:
         raise MedhuntCeipalError("No unique active CEIPAL account matches the submitting recruiter.")
-    fields: dict[str, int | str] = {"ownership": owner}
     api_key = str(values.get("api_key") or "").strip()
-    if re.fullmatch(r"[a-zA-Z0-9_-]+", api_key):
-        source = _pass_source(api_key)
-        if source:
-            fields["source"] = source
-    return fields
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", api_key):
+        raise MedhuntCeipalError("Check the CEIPAL API key before assigning ownership.")
+    pass_id = _pass_directory(api_key, "users").get(recruiter)
+    if not pass_id:
+        raise MedhuntCeipalError("No unique active Candidate Pass user matches the submitting recruiter.")
+    source = _pass_directory(api_key, "sources").get("medhunt")
+    if not source:
+        raise MedhuntCeipalError("No unique Medhunt source found in CEIPAL.")
+    # A JSON number silently leaves ownership blank. Only the owner ID needs quoting.
+    return {"ownership": str(pass_id), "source": source}, owner
 
 
 def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate: dict,
@@ -776,9 +784,10 @@ def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate
     # This custom endpoint can commit a candidate before its response arrives.
     # Confirm by a real contact after every response, including a timeout.
     url = _candidate_pass_url(configuration)
-    payload.update(_pass_attribution(client, token, candidate, configuration))
+    fields, expected_owner = _pass_attribution(client, token, candidate, configuration)
+    payload.update(fields)
     if progress:
-        progress.before_write(owner=payload["ownership"])
+        progress.before_write(owner=expected_owner)
     response = None
     try:
         response = client.post(
