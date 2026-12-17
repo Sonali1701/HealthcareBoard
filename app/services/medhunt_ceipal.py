@@ -432,7 +432,11 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
             count = int(metadata.get("count", metadata.get("total_count", len(rows))))
         except (ValueError, TypeError) as exc:
             raise MedhuntCeipalError("Ceipal applicant search returned an invalid response.") from exc
-        if count != len(rows) or metadata.get("next") or metadata.get("next_page"):
+        # A filtered CEIPAL response can have count=0 alongside one real
+        # applicant. Only accept that discrepancy as positive evidence after
+        # the exact contact and applicant ID checks below.
+        zero_with_row = count == 0 and len(rows) == 1
+        if metadata.get("next") or metadata.get("next_page") or (count != len(rows) and not zero_with_row):
             raise MedhuntCeipalError("Ceipal contact search returned an incomplete result.")
         # CEIPAL silently ignores unsupported filters. Require every returned
         # row to match the queried contact before trusting a zero or a match.
@@ -443,6 +447,8 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
         ):
             raise MedhuntCeipalError("Ceipal did not apply the phone filter.")
         match = _candidate_matches(candidate, rows)
+        if zero_with_row and not (match and match.get("applicant_id")):
+            raise MedhuntCeipalError("Ceipal contact search returned an incomplete result.")
         if match:
             if progress and progress.submitted:
                 progress.verify_owner(match, rows[0].get("ownership"))

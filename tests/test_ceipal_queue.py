@@ -160,6 +160,33 @@ class CeipalQueueTests(unittest.TestCase):
         self.client.post.assert_called_once()
         self.users.assert_called_once()
 
+    def test_zero_count_with_exact_row_still_checks_owner_and_preserves_id(self):
+        self.candidate["emails"] = ["example@example.invalid"]
+        log_id = queue.enqueue(self.db, self.candidate)
+        found = httpx.Response(200, json={"count": 0, "results": [
+            {"email": "example@example.invalid", "applicant_id": "42", "ownership": ""}
+        ]})
+        self.search.side_effect = [response(), found, found]
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "verifying")
+        self.resume(log_id)
+        self.assertEqual(self.state(log_id), "needs_review")
+        self.assertEqual(self.db.get(AuditLog, log_id).meta["applicant_id"], "42")
+        self.client.post.assert_called_once()
+
+    def test_zero_count_does_not_hide_a_duplicate_or_authorize_creation(self):
+        for row, state in [
+            ({"applicant_id": "12", "mobile_number": "2025550100"}, "already_in_ceipal"),
+            ({"applicant_id": "13", "mobile_number": "2025550101"}, "failed"),
+            ({"mobile_number": "2025550100"}, "failed"),
+        ]:
+            self.candidate["candidate_id"] += "1"
+            log_id = queue.enqueue(self.db, self.candidate)
+            self.search.return_value = httpx.Response(200, json={"count": 0, "results": [row]})
+            queue.process_once(self.db)
+            self.assertEqual(self.state(log_id), state)
+            self.client.post.assert_not_called()
+
     def test_wrong_owner_does_not_report_success_or_create_again(self):
         log_id = queue.enqueue(self.db, self.candidate)
         self.search.side_effect = [response()] * 5 + [
