@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import logging
+from contextlib import closing
+from http.client import HTTPException, HTTPSConnection
 import hashlib
 import base64
 import binascii
@@ -24,6 +27,8 @@ _LOCK = threading.RLock()
 _COUNTRY_CACHE: tuple[float, list[dict]] | None = None
 _STATE_CACHE: tuple[float, list[dict]] | None = None
 _TOKEN_CACHE: dict[str, tuple[float, str]] = {}
+_PASS_LISTS: dict[tuple[str, str], tuple[float, dict[str, int]]] = {}
+_logger = logging.getLogger("halo.ceipal")
 # This tenant honors exact primary-email and mobileNumber filters. Mobile
 # numbers are format-sensitive, so query common representations before create.
 # An incomplete or ignored filter must never authorize a new applicant.
@@ -44,9 +49,12 @@ class RetrySearch(MedhuntCeipalError):
 
 
 def _check_limit(response: httpx.Response) -> None:
-    if response.status_code != 429:
-        return
-    value = response.headers.get("Retry-After", "").strip()
+    if response.status_code == 429:
+        _rate_limited(response.headers.get("Retry-After", ""))
+
+
+def _rate_limited(retry_after: str) -> None:
+    value = retry_after.strip()
     try:
         delay = int(value)
     except ValueError:
@@ -619,6 +627,64 @@ def _candidate_pass_email(candidate: dict, configuration: dict | None = None) ->
     return template
 
 
+def _pass_directory(api_key: str, kind: str) -> dict[str, int]:
+    """Return only unambiguous source names or active recruiter emails for this tenant."""
+    cache_key = (hashlib.sha256(api_key.encode()).hexdigest(), kind)
+    cached = _PASS_LISTS.get(cache_key)
+    if cached and cached[0] > time.monotonic():
+        return cached[1]
+
+    # Candidate Pass embeds the key in the URL. Use a fixed host and avoid
+    # automatic redirects and HTTP client request-URL logging.
+    matches: dict[str, set[int]] = {}
+    try:
+        with closing(HTTPSConnection("api.ceipal.com", timeout=5)) as connection:
+            connection.request("GET", f"/{api_key}/{kind}/")
+            response = connection.getresponse()
+            if response.status == 429:
+                _rate_limited(response.getheader("Retry-After", ""))
+            if response.status != 200:
+                raise ValueError("Lookup unavailable")
+            rows = json.loads(response.read())
+        if not isinstance(rows, list):
+            raise ValueError("Invalid directory")
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if kind == "users" and str(row.get("status")).strip().casefold() != "active":
+                continue
+            field = "email_id" if kind == "users" else "name"
+            name = str(row.get(field) or "").strip().casefold()
+            raw_id = str(row.get("id") or "")
+            if name and raw_id.isdecimal() and int(raw_id) > 0:
+                matches.setdefault(name, set()).add(int(raw_id))
+    except (HTTPException, OSError, ValueError):
+        _logger.warning("CEIPAL %s directory unavailable. Using account defaults for this field.", kind)
+        _PASS_LISTS[cache_key] = (time.monotonic() + 30, {})
+        return {}
+    unique = {name: next(iter(ids)) for name, ids in matches.items() if len(ids) == 1}
+    _PASS_LISTS[cache_key] = (time.monotonic() + 300, unique)
+    return unique
+
+
+def _pass_attribution(candidate: dict, configuration: dict | None) -> dict[str, int]:
+    recruiter = str(candidate.get("recruiter_email") or "").strip().casefold()
+    values = _configuration(configuration)
+    api_key = str(values.get("api_key") or "").strip()
+    if not recruiter or not re.fullmatch(r"[a-zA-Z0-9_-]+", api_key):
+        return {}
+    if str(values.get("base_url") or "").rstrip("/").casefold() != "https://api.ceipal.com":
+        return {}
+    source = _pass_directory(api_key, "sources").get("medhunt")
+    owner = _pass_directory(api_key, "users").get(recruiter)
+    fields = {}
+    if source:
+        fields["source"] = source
+    if owner:
+        fields["ownership"] = owner
+    return fields
+
+
 def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate: dict,
                                      configuration: dict | None = None, *, progress=None) -> str:
     name_parts = " ".join(str(candidate.get("name") or "").split()).split()
@@ -654,6 +720,7 @@ def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate
     # This custom endpoint can commit a candidate before its response arrives.
     # Confirm by a real contact after every response, including a timeout.
     url = _candidate_pass_url(configuration)
+    payload.update(_pass_attribution(candidate, configuration))
     if progress:
         progress.before_write()
     response = None

@@ -161,6 +161,8 @@ def _process_head(db, log_id):
         config = _configuration(db, user.user_id)
         if ceipal.account_key(config) != job.account:
             raise ceipal.MedhuntCeipalError("CEIPAL account changed. Check the original connection.")
+        # Resolve the submitting recruiter from Halo, never from applicant contact fields.
+        candidate["recruiter_email"] = user.email
         ceipal.acquire_duplicate_locks(db, candidate, config)
         result = ceipal.upload_candidate(candidate, config, progress=_Progress(db, job, log))
         _finish(db, job, log, result)

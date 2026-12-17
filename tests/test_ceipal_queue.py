@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import timedelta
 from unittest.mock import Mock, patch
@@ -37,6 +38,10 @@ class CeipalQueueTests(unittest.TestCase):
             "email": "api@example.invalid", "password": "test", "api_key": "test",
             "phone_only_email": "test+{candidate_id}@example.invalid",
         }
+        self.enterContext(patch.dict(ceipal._PASS_LISTS, clear=True))
+        self.directory = self.enterContext(patch.object(ceipal, "HTTPSConnection")).return_value
+        self.directory.getresponse.return_value.status = 200
+        self.directory.getresponse.return_value.read.return_value = b"[]"
         self.enterContext(patch.object(queue, "_configuration", return_value=self.config))
         self.enterContext(patch.object(ceipal, "_token", return_value="test"))
         self.enterContext(patch.object(ceipal.httpx, "Client")).return_value.__enter__.return_value = self.client
@@ -53,6 +58,59 @@ class CeipalQueueTests(unittest.TestCase):
         self.db.commit()
         self.db.close()  # discard all in-memory progress
         self.assertTrue(queue.process_once(self.db))
+
+    def test_pass_uses_halo_recruiter_and_source_ids_only_for_new_applicants(self):
+        self.directory.getresponse.return_value.read.side_effect = [
+            json.dumps([{"id": 18, "name": "MedHunt"}]),
+            json.dumps([
+                {"id": 28, "email_id": " TEST@example.invalid ", "status": "Active"},
+                {"id": 29, "email_id": "test@example.invalid", "status": "Deleted"},
+                {"id": 30, "email_id": "applicant@example.invalid", "status": "Active"},
+            ]),
+        ]
+        self.candidate.update(emails=["applicant@example.invalid"], recruiter_email="applicant@example.invalid")
+        log_id = queue.enqueue(self.db, self.candidate)
+        self.client.get.side_effect = [response(), response([
+            {"email": "applicant@example.invalid", "applicant_id": "42"}
+        ])]
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "uploaded_to_ceipal")
+        payload = self.client.post.call_args.kwargs["json"][0]
+        self.assertEqual(payload["source"], 18)
+        self.assertEqual(payload["ownership"], 28)
+        self.assertNotIn("recruiter_email", payload)
+        self.assertEqual(ceipal._pass_directory("test", "users"), {
+            "test@example.invalid": 28, "applicant@example.invalid": 30,
+        })
+        self.assertEqual(self.directory.request.call_count, 2)
+
+    def test_missing_source_and_ambiguous_owner_use_ceipal_defaults(self):
+        self.directory.getresponse.return_value.read.side_effect = [
+            b'[{"id":1,"name":"Another source"}]',
+            json.dumps([{"id": n, "email_id": "test@example.invalid", "status": "Active"}
+                        for n in (4, 5)]),
+        ]
+        self.assertEqual(ceipal._pass_attribution({"recruiter_email": "test@example.invalid"}, self.config), {})
+
+    def test_source_and_owner_are_independent_and_account_scoped(self):
+        self.directory.getresponse.return_value.read.side_effect = [
+            b'[]', b'[{"id":7,"email_id":"test@example.invalid","status":"Active"}]',
+            b'[{"id":9,"name":"Medhunt"}]', b'[]',
+        ]
+        actor = {"recruiter_email": "test@example.invalid"}
+        self.assertEqual(ceipal._pass_attribution(actor, self.config), {"ownership": 7})
+        other = {**self.config, "api_key": "second"}
+        self.assertEqual(ceipal._pass_attribution(actor, other), {"source": 9})
+
+    def test_directory_throttle_defers_before_submission(self):
+        self.directory.getresponse.return_value.status = 429
+        self.directory.getresponse.return_value.getheader.return_value = "30"
+        log_id = queue.enqueue(self.db, self.candidate)
+        self.client.get.return_value = response()
+        queue.process_once(self.db)
+        self.assertEqual(self.state(log_id), "retrying")
+        self.assertFalse(self.job(log_id).submitted)
+        self.client.post.assert_not_called()
 
     def test_rate_limit_pauses_account_then_resumes_exact_query(self):
         first = queue.enqueue(self.db, self.candidate)
@@ -74,6 +132,7 @@ class CeipalQueueTests(unittest.TestCase):
         self.assertEqual(self.client.get.call_args_list[1], self.client.get.call_args_list[2])
         self.client.post.assert_not_called()
         self.assertEqual(self.sleep.call_count, 3)
+        self.directory.request.assert_not_called()
 
     def test_thirteenth_number_is_checked_before_any_write(self):
         self.candidate["phones"] = [f"20255501{i:02d}" for i in range(13)]
