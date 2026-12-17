@@ -494,6 +494,10 @@
       const states = {
         uploaded_to_ceipal: ["Uploaded to CEIPAL", "ok"],
         already_in_ceipal: ["Already in CEIPAL", "warn"],
+        queued: ["Queued", "warn"],
+        retrying: ["Retrying search", "warn"],
+        verifying: ["Verifying upload", "warn"],
+        needs_review: ["Needs review", "no"],
         failed: ["Failed", "no"],
       };
       const counts = items.reduce((out, item) => {
@@ -503,6 +507,8 @@
       box.innerHTML = `<div class="row wrap" style="gap:8px;margin-bottom:10px">
         <span class="badge">${Number(counts.uploaded_to_ceipal || 0)} uploaded</span>
         <span class="badge">${Number(counts.already_in_ceipal || 0)} already present</span>
+        <span class="badge">${(counts.queued || 0) + (counts.retrying || 0) + (counts.verifying || 0)} pending</span>
+        <span class="badge">${Number(counts.needs_review || 0)} need review</span>
         <span class="badge">${Number(counts.failed || 0)} failed</span>
         <span class="cell-sub">Latest ${items.length} attempts</span>
       </div><div class="table-wrap"><table class="table"><thead><tr>

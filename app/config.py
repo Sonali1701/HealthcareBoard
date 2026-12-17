@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -171,6 +171,7 @@ class Settings(BaseSettings):
 
     # --- Ceipal ATS integration ---
     ceipal_enabled: bool = False
+    ceipal_search_interval_seconds: float = Field(default=0.5, ge=0.05, le=60)
     ceipal_base_url: str = "https://api.ceipal.com"
     ceipal_auth_url: str = "https://api.ceipal.com/v2/createAuthtoken/"
     ceipal_api_key: str = ""

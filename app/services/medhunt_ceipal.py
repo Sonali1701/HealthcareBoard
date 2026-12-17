@@ -8,6 +8,9 @@ import binascii
 import re
 import threading
 import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from itertools import zip_longest
 from pathlib import Path
 from xml.etree import ElementTree
 from urllib.parse import urljoin, urlparse
@@ -30,6 +33,40 @@ _MAX_PAGES = 200
 
 class MedhuntCeipalError(RuntimeError):
     pass
+
+
+class RetrySearch(MedhuntCeipalError):
+    """The queue can resume reads. Never use this to repeat a write."""
+
+    def __init__(self, message: str, delay: float = 0):
+        super().__init__(message)
+        self.delay = delay
+
+
+def _check_limit(response: httpx.Response) -> None:
+    if response.status_code != 429:
+        return
+    value = response.headers.get("Retry-After", "").strip()
+    try:
+        delay = int(value)
+    except ValueError:
+        try:
+            until = parsedate_to_datetime(value)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            delay = until.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            delay = 0
+    # A malformed far-future date must not overflow the queue timestamp.
+    if delay > 86400:
+        raise MedhuntCeipalError("CEIPAL requested a cooldown longer than one day. Check the account.")
+    raise RetrySearch("Ceipal rate limit (HTTP 429).", max(0, delay))
+
+
+def account_key(configuration: dict | None) -> str:
+    values = _configuration(configuration)
+    account = [values["base_url"].rstrip("/").lower(), values["email"].strip().lower()]
+    return hashlib.sha256(json.dumps(account).encode()).hexdigest()
 
 
 def _creation_failure(response: httpx.Response) -> MedhuntCeipalError:
@@ -103,6 +140,7 @@ def _token(client: httpx.Client, configuration: dict | None = None) -> str:
             "apiKey": values["api_key"],
         },
     )
+    _check_limit(response)
     if response.is_error:
         raise MedhuntCeipalError(f"Ceipal authentication failed (HTTP {response.status_code}).")
     try:
@@ -124,9 +162,13 @@ def _token(client: httpx.Client, configuration: dict | None = None) -> str:
 
 def _records(body) -> tuple[list[dict], dict]:
     if isinstance(body, list):
-        return [dict(row) for row in body if isinstance(row, dict)], {}
+        if any(not isinstance(row, dict) for row in body):
+            raise MedhuntCeipalError("Ceipal applicant search returned an invalid row.")
+        return body, {}
     if not isinstance(body, dict):
         raise MedhuntCeipalError("Ceipal applicant search returned an invalid response.")
+    if str(body.get("status")) == "429":
+        raise RetrySearch("Ceipal rate limit (HTTP 429).")
     if body.get("success") is False or body.get("error") or str(body.get("status") or "").casefold() in {
         "0", "400", "403", "429", "error", "failed", "failure",
     }:
@@ -134,10 +176,10 @@ def _records(body) -> tuple[list[dict], dict]:
     for key in ("results", "result", "records", "items", "applicants"):
         value = body.get(key)
         if isinstance(value, list):
-            return [dict(row) for row in value if isinstance(row, dict)], body
+            return _records(value)[0], body
     data = body.get("data")
     if isinstance(data, list):
-        return [dict(row) for row in data if isinstance(row, dict)], body
+        return _records(data)[0], body
     if isinstance(data, dict):
         rows, nested_metadata = _records(data)
         return rows, {**body, **nested_metadata}
@@ -335,7 +377,7 @@ def acquire_duplicate_locks(db, candidate: dict, configuration: dict | None = No
 
 
 def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
-                             configuration: dict | None = None) -> dict | None:
+                             configuration: dict | None = None, *, progress=None) -> dict | None:
     """Use CEIPAL's exact contact filters; reject incomplete/ignored results."""
     emails = sorted({_email_key(value) for value in _values(candidate.get("emails"))} - {""})
     phones = sorted({_phone_key(value) for value in (
@@ -348,25 +390,40 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
     if emails:
         queries = [("email", email) for email in emails]
     else:
-        if len(phones) > 12:
-            raise MedhuntCeipalError("Too many phone numbers to check Ceipal safely.")
+        # Check the supplied form of every number first. A match on a later
+        # number should not require exhausting every format of earlier ones.
+        raw_numbers = _values(candidate.get("wireless_phones")) + _values(candidate.get("phones"))
+        formats = [_phone_search_values(raw) for raw in raw_numbers]
         queries = list(dict.fromkeys(
             ("mobileNumber", variant)
-            for raw in (_values(candidate.get("wireless_phones")) + _values(candidate.get("phones")))
-            for variant in _phone_search_values(raw)
+            for group in zip_longest(*formats) for variant in group if variant
         ))
-    for field, value in queries:
+    start = progress.cursor if progress else 0
+    for index, (field, value) in enumerate(queries):
+        if index < start:
+            continue
+        if progress:
+            progress.before_search(index)
         response = client.get(url, headers=headers, params={field: value})
+        _check_limit(response)
+        if response.status_code in {408, 500, 502, 503, 504}:
+            raise RetrySearch(f"Ceipal applicant search failed (HTTP {response.status_code}).")
         if response.is_error or response.is_redirect:
             raise MedhuntCeipalError(
                 f"Ceipal applicant search failed (HTTP {response.status_code})."
             )
         try:
-            rows, metadata = _records(response.json())
-            count = int(metadata.get("count", len(rows)))
+            body = response.json()
+            rows, metadata = _records(body)
+            if not rows and not isinstance(body, list) and not any(
+                isinstance(metadata.get(key), list)
+                for key in ("results", "result", "records", "items", "applicants", "data")
+            ):
+                raise MedhuntCeipalError("Ceipal applicant search returned an unknown result.")
+            count = int(metadata.get("count", metadata.get("total_count", len(rows))))
         except (ValueError, TypeError) as exc:
             raise MedhuntCeipalError("Ceipal applicant search returned an invalid response.") from exc
-        if count > len(rows):
+        if count != len(rows) or metadata.get("next") or metadata.get("next_page"):
             raise MedhuntCeipalError("Ceipal contact search returned an incomplete result.")
         # CEIPAL silently ignores unsupported filters. Require every returned
         # row to match the queried contact before trusting a zero or a match.
@@ -379,6 +436,8 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
         match = _candidate_matches(candidate, rows)
         if match:
             return match
+    if progress:
+        progress.search_complete()
     return None
 
 
@@ -390,6 +449,7 @@ def _location_ids(client: httpx.Client, token: str, state: str,
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     if not _COUNTRY_CACHE or _COUNTRY_CACHE[0] <= now:
         response = client.get(_api_url("getCountriesList", configuration), headers=headers)
+        _check_limit(response)
         if response.is_error:
             return "", ""
         try:
@@ -409,6 +469,7 @@ def _location_ids(client: httpx.Client, token: str, state: str,
         response = client.get(
             _api_url("getStatesList", configuration), headers=headers, params={"country": "US"},
         )
+        _check_limit(response)
         if response.is_error:
             return country_id, ""
         try:
@@ -450,7 +511,7 @@ def _validated_resume(candidate: dict) -> tuple[str, bytes] | None:
 
 
 def _create_applicant(client: httpx.Client, token: str, candidate: dict,
-                      configuration: dict | None = None) -> str:
+                      configuration: dict | None = None, *, progress=None) -> str:
     name_parts = " ".join(str(candidate.get("name") or "").split()).split()
     if not name_parts:
         raise MedhuntCeipalError("Candidate name is required by Ceipal.")
@@ -489,12 +550,15 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
         if not re.fullmatch(r"document_fields\.[1-9][0-9]*", document_field):
             raise MedhuntCeipalError("Ceipal resume document field is invalid.")
         file_part = {document_field: (filename, resume, "application/pdf")}
+    if progress:
+        progress.before_write()
     response = client.post(
         _api_url("createApplicant", configuration),
         headers={"Authorization": f"Bearer {token}"},
         data=form,
         **({"files": file_part} if file_part else {}),
     )
+    _check_limit(response)
     if response.is_error:
         raise _creation_failure(response)
     try:
@@ -516,12 +580,12 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
             # The live endpoint acknowledges creation without an applicant ID.
             # Read by the submitted contact to confirm the write and obtain ID.
             lookup = {"emails": [email]} if email else {"phones": [phone]}
-            existing = _find_existing_applicant(client, token, lookup, configuration)
+            existing = _find_existing_applicant(client, token, lookup, configuration, progress=progress)
             if existing and existing.get("applicant_id"):
                 return str(existing["applicant_id"])
     # The write may have succeeded despite an unrecognizable response. The
     # Medhunt outbox will mark it indeterminate and will not create again.
-    raise MedhuntCeipalError("Ceipal applicant creation outcome is unconfirmed.")
+    raise RetrySearch("Ceipal applicant creation outcome is unconfirmed.")
 
 
 def _candidate_pass_url(configuration: dict | None = None) -> str:
@@ -556,7 +620,7 @@ def _candidate_pass_email(candidate: dict, configuration: dict | None = None) ->
 
 
 def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate: dict,
-                                     configuration: dict | None = None) -> str:
+                                     configuration: dict | None = None, *, progress=None) -> str:
     name_parts = " ".join(str(candidate.get("name") or "").split()).split()
     if not name_parts:
         raise MedhuntCeipalError("Candidate name is required by Ceipal.")
@@ -589,38 +653,58 @@ def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate
 
     # This custom endpoint can commit a candidate before its response arrives.
     # Confirm by a real contact after every response, including a timeout.
+    url = _candidate_pass_url(configuration)
+    if progress:
+        progress.before_write()
     response = None
     try:
         response = client.post(
-            _candidate_pass_url(configuration), json=[payload],
+            url, json=[payload],
             headers={"Authorization": f"Bearer {token}"}, timeout=75.0,
         )
     except httpx.RequestError:
         pass
-    for attempt in range(3):
+    if response is not None:
+        _check_limit(response)
+    for attempt in range(1 if progress else 3):
         if attempt:
             time.sleep(2)
-        existing = _find_existing_applicant(client, token, candidate, configuration)
+        existing = _confirm_submission(client, token, candidate, configuration, progress)
         if existing and existing.get("applicant_id"):
             return str(existing["applicant_id"])
     if response is not None and response.is_error:
         raise _creation_failure(response)
-    raise MedhuntCeipalError("Ceipal Candidate Pass outcome is unconfirmed; check before retrying.")
+    raise RetrySearch("Ceipal Candidate Pass outcome is unconfirmed; check before retrying.")
 
 
-def upload_candidate(candidate: dict, configuration: dict | None = None) -> dict:
+def _confirm_submission(client, token, candidate, configuration, progress):
+    # Candidate Pass writes one email and one primary phone. Checking unrelated
+    # contacts here can misattribute a different applicant to this submission.
+    email = next((v for v in _values(candidate.get("emails")) if _email_key(v)), "")
+    phones = _values(candidate.get("wireless_phones")) + _values(candidate.get("phones"))
+    phone = next((v for v in phones if _phone_key(v)), "")
+    lookup = {"emails": [email]} if email else {"phones": [phone]}
+    return _find_existing_applicant(client, token, lookup, configuration, progress=progress)
+
+
+def upload_candidate(candidate: dict, configuration: dict | None = None, *, progress=None) -> dict:
     """Check exact contact filters, then create only when no match exists."""
     if not _configured(configuration):
         raise MedhuntCeipalError("Ceipal applicant integration is not configured.")
     with httpx.Client(timeout=45.0) as client, _LOCK:
         token = _token(client, configuration)
-        existing = _find_existing_applicant(client, token, candidate, configuration)
-        if existing:
-            return existing
-        if str(_configuration(configuration).get("candidate_pass_url") or "").strip():
-            applicant_id = _create_candidate_pass_applicant(client, token, candidate, configuration)
+        if progress and progress.submitted:
+            existing = _confirm_submission(client, token, candidate, configuration, progress)
+            if not existing or not existing.get("applicant_id"):
+                raise RetrySearch("Ceipal submission is awaiting confirmation.")
+            applicant_id = existing["applicant_id"]
         else:
-            applicant_id = _create_applicant(client, token, candidate, configuration)
+            existing = _find_existing_applicant(client, token, candidate, configuration, progress=progress)
+            if existing:
+                return existing
+            use_pass = str(_configuration(configuration).get("candidate_pass_url") or "").strip()
+            create = _create_candidate_pass_applicant if use_pass else _create_applicant
+            applicant_id = create(client, token, candidate, configuration, progress=progress)
         return {
             "state": "uploaded_to_ceipal",
             "blocked": False,

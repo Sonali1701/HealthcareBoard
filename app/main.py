@@ -108,9 +108,14 @@ async def lifespan(app: FastAPI):
         recovered_lookup_task = asyncio.create_task(recovered_worker_loop())
     from .services.nexus_contact_delivery import scheduler as nexus_scheduler
     nexus_task = asyncio.create_task(nexus_scheduler())
+    from .services.ceipal_queue import scheduler as ceipal_scheduler
+    ceipal_task = asyncio.create_task(ceipal_scheduler())
     try:
         yield
     finally:
+        ceipal_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await ceipal_task
         if usage_task:
             usage_task.cancel()
             with suppress(asyncio.CancelledError):

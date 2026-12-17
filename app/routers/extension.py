@@ -1144,49 +1144,8 @@ def medhunt_ceipal_candidate(body: MedhuntCeipalCandidate, request: Request, db:
         raise HTTPException(404, "Medhunt user not found")
     if not user.medhunt_ceipal_enabled:
         raise HTTPException(403, "This recruiter is not assigned to Ceipal")
-    from ..services import ats_connections
-    from ..services.medhunt_ceipal import (
-        MedhuntCeipalError, acquire_duplicate_locks, upload_candidate,
-    )
-    def record_result(state: str, *, result: dict | None = None, error: str = "") -> None:
-        db.add(AuditLog(
-            actor_user_id=user.user_id,
-            action="medhunt_ceipal_delivery",
-            entity_type="medhunt_ceipal_delivery",
-            entity_id=str(body.candidate_id or "")[:36] or None,
-            meta={
-                "candidate_id": body.candidate_id,
-                "candidate_name": body.name,
-                "location": body.location,
-                "state": state,
-                "applicant_id": str((result or {}).get("applicant_id") or ""),
-                "resume_submitted": (result or {}).get("resume_submitted") is True,
-                "matched_by": list((result or {}).get("matched_by") or []),
-                "error": error[:240],
-            },
-        ))
-        db.commit()
-
-    try:
-        resolved = ats_connections.for_user(
-            db, user.user_id, "ceipal", connected_only=False,
-        )
-        if resolved and resolved[1].status != "connected":
-            raise MedhuntCeipalError("This organization's CEIPAL connection is disconnected.")
-        configuration = ats_connections.settings(resolved[1]) if resolved else None
-        acquire_duplicate_locks(db, body.model_dump(), configuration)
-        result = upload_candidate(body.model_dump(), configuration)
-    except MedhuntCeipalError as exc:
-        record_result("failed", error=str(exc))
-        raise HTTPException(503, str(exc)) from exc
-    except Exception as exc:
-        logging.getLogger("halo.ceipal").exception(
-            "Unexpected Ceipal processing error for Medhunt candidate %s", body.candidate_id,
-        )
-        record_result("failed", error="Ceipal candidate processing is temporarily unavailable")
-        raise HTTPException(503, "Ceipal candidate processing is temporarily unavailable") from exc
-    record_result(str(result.get("state") or "uploaded_to_ceipal"), result=result)
-    return result
+    from ..services.ceipal_queue import deliver
+    return deliver(db, body.model_dump())
 
 
 @router.get("/medhunt/ceipal-deliveries")
