@@ -676,6 +676,9 @@ def _pass_attribution(candidate: dict, configuration: dict | None) -> dict[str, 
     if str(values.get("base_url") or "").rstrip("/").casefold() != "https://api.ceipal.com":
         return {}
     source = _pass_directory(api_key, "sources").get("medhunt")
+    # This recruiter signs in to Halo and CEIPAL with different spellings.
+    if recruiter == "austin.carter@radixsol.com":
+        recruiter = "aushtin.carter@radixsol.com"
     owner = _pass_directory(api_key, "users").get(recruiter)
     fields = {}
     if source:

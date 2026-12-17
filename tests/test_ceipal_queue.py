@@ -92,6 +92,20 @@ class CeipalQueueTests(unittest.TestCase):
         ]
         self.assertEqual(ceipal._pass_attribution({"recruiter_email": "test@example.invalid"}, self.config), {})
 
+    def test_carter_ownership_uses_ceipal_spelling_only_for_radixsol(self):
+        self.directory.getresponse.return_value.read.side_effect = [
+            b'[{"id":18,"name":"Medhunt"}]',
+            json.dumps([
+                {"id": 7, "email_id": "aushtin.carter@radixsol.com", "status": "Active"},
+                {"id": 8, "email_id": "austin.carter@example.invalid", "status": "Active"},
+            ]),
+        ]
+        actor = {"recruiter_email": "Austin.Carter@radixsol.com"}
+        self.assertEqual(ceipal._pass_attribution(actor, self.config), {"source": 18, "ownership": 7})
+        self.assertEqual(actor["recruiter_email"], "Austin.Carter@radixsol.com")
+        other = {"recruiter_email": "austin.carter@example.invalid"}
+        self.assertEqual(ceipal._pass_attribution(other, self.config), {"source": 18, "ownership": 8})
+
     def test_source_and_owner_are_independent_and_account_scoped(self):
         self.directory.getresponse.return_value.read.side_effect = [
             b'[]', b'[{"id":7,"email_id":"test@example.invalid","status":"Active"}]',
