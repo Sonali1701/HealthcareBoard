@@ -358,7 +358,9 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
     for field, value in queries:
         response = client.get(url, headers=headers, params={field: value})
         if response.is_error or response.is_redirect:
-            raise MedhuntCeipalError("Ceipal applicant search failed.")
+            raise MedhuntCeipalError(
+                f"Ceipal applicant search failed (HTTP {response.status_code})."
+            )
         try:
             rows, metadata = _records(response.json())
             count = int(metadata.get("count", len(rows)))
@@ -563,14 +565,22 @@ def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate
         phone = next((value for value in _values(candidate.get("phones")) if _phone_key(value)), "")
     email = _candidate_pass_email(candidate, configuration)
     location = str(candidate.get("location") or "").split(",", 1)
+    state = location[1].strip() if len(location) > 1 else ""
+    country_id, state_id = (
+        _location_ids(client, token, state, configuration) if state else ("", "")
+    )
     payload = {
         "first_name": name_parts[0],
         "last_name": name_parts[-1] if len(name_parts) > 1 else "",
         "email_address": email,
         "mobile_number": phone,
         "city": location[0].strip() if location else "",
-        "state": location[1].strip() if len(location) > 1 else "",
     }
+    # Candidate Pass requires numeric Ceipal IDs, not US abbreviations.
+    if country_id:
+        payload["country"] = int(country_id)
+    if state_id:
+        payload["state"] = int(state_id)
     validated_resume = _validated_resume(candidate)
     if validated_resume:
         filename, resume = validated_resume

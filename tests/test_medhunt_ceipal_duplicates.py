@@ -267,6 +267,31 @@ class MedhuntCeipalDuplicateTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(client.payload[0]["resume_content"]), pdf)
         self.assertEqual(client.headers, {"Authorization": "Bearer token"})
 
+    def test_custom_candidate_pass_sends_numeric_ceipal_state_id(self):
+        class FakeCustomClient:
+            def post(self, _url, **kwargs):
+                self.payload = kwargs["json"][0]
+                return httpx.Response(200, json={"status": "success"})
+
+            def get(self, _url, **_kwargs):
+                return httpx.Response(200, json={"count": 1, "results": [{
+                    "applicant_id": "created-123", "mobile_number": "4155550199",
+                }]})
+
+        client = FakeCustomClient()
+        config = {
+            "candidate_pass_url": "https://api.ceipal.com/savecustomapplicant/test/",
+            "phone_only_email": "phone-only-test+{candidate_id}@example.invalid",
+        }
+        with patch.object(medhunt_ceipal, "_location_ids", return_value=("840", "3722")):
+            medhunt_ceipal._create_candidate_pass_applicant(client, "token", {
+                "candidate_id": "420667", "name": "Jamie Candidate",
+                "phones": ["4155550199"], "location": "Nashville, TN",
+            }, config)
+        self.assertEqual(client.payload["country"], 840)
+        self.assertEqual(client.payload["state"], 3722)
+        self.assertNotEqual(client.payload["state"], "TN")
+
     def test_custom_candidate_pass_timeout_checks_before_retry(self):
         class FakeCustomClient:
             def post(self, *_args, **_kwargs):
