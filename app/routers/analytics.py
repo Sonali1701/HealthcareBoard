@@ -26,6 +26,8 @@ from ..models import (
     Message,
     MessageThread,
     Offer,
+    OrganizationTeam,
+    OrganizationTeamMember,
     Profile,
     ProviderDirectoryContactLookupJob,
     User,
@@ -189,6 +191,7 @@ def medhunt_extension_activity(
     db: DbSession,
     days: int = Query(30, ge=1, le=365),
     employer_id: str | None = None,
+    team_id: str | None = None,
     member_id: str | None = None,
     source: str | None = None,
     platform: str | None = None,
@@ -208,6 +211,35 @@ def medhunt_extension_activity(
     from .extension import MEDHUNT_ATTEMPT_ACTION, MEDHUNT_ENRICHED_ACTION
 
     member_ids, scope, employer = _medhunt_visible_members(user, db, employer_id)
+    team_options: list[dict] = []
+    selected_team = None
+    if employer and scope in {"organization", "team"}:
+        role = org_roles.role_of(db, employer, user)
+        allowed_team_ids = (
+            team_access.managed_team_ids(db, employer, user)
+            if role == "manager"
+            else team_access.accessible_team_ids(db, employer, user)
+        )
+        if allowed_team_ids:
+            teams = db.scalars(select(OrganizationTeam).where(
+                OrganizationTeam.employer_id == employer.employer_id,
+                OrganizationTeam.team_id.in_(allowed_team_ids),
+                OrganizationTeam.status == "active",
+            ).order_by(OrganizationTeam.name, OrganizationTeam.team_id)).all()
+            team_options = [{"team_id": t.team_id, "name": t.name} for t in teams]
+        if team_id:
+            selected_team = next((t for t in team_options if t["team_id"] == team_id), None)
+            if selected_team is None:
+                raise HTTPException(status_code=403,
+                                    detail="That team is not available in this organization")
+            selected_members = set(db.scalars(select(OrganizationTeamMember.user_id).where(
+                OrganizationTeamMember.team_id == team_id,
+                OrganizationTeamMember.status == "active",
+            )).all())
+            member_ids = sorted(set(member_ids).intersection(selected_members))
+    elif team_id:
+        raise HTTPException(status_code=403,
+                            detail="Team analytics requires organization analytics access")
 
     since = (datetime.combine(date_from, datetime.min.time(), timezone.utc)
              if date_from else
@@ -407,7 +439,7 @@ def medhunt_extension_activity(
         "organization": ({"employer_id": employer.employer_id, "org_name": employer.org_name}
                          if employer else None),
         "window_days": days,
-        "filters": {"member_id": member_id, "source": source,
+        "filters": {"member_id": member_id, "team_id": team_id, "source": source,
                     "platform": selected_platform, "provider": provider,
                     "outcome": outcome,
                     "date_from": date_from.isoformat() if date_from else None,
@@ -416,6 +448,8 @@ def medhunt_extension_activity(
         "platform_options": available_platforms,
         "provider_options": available_providers,
         "member_options": member_options,
+        "team_options": team_options,
+        "team": selected_team,
         "summary": {
             "users": len(members),
             "checks": len(events),

@@ -5786,7 +5786,7 @@
   const FUNNEL_ORDER = [["applied","Applied"],["screening","Screening"],
                         ["interview","Interview"],["offer","Offer"],["hired","Hired"]];
 
-  const extensionAnalyticsFilters = {days:30, date_from:"", date_to:"", member_id:"", platform:"", provider:"", outcome:"", page:1, orgId:null};
+  const extensionAnalyticsFilters = {days:30, date_from:"", date_to:"", team_id:"", member_id:"", platform:"", provider:"", outcome:"", page:1, orgId:null};
   const websiteLookupFilters = {days:30, date_from:"", date_to:"", member_id:"", outcome:"", page:1, orgId:null};
   let _websiteLookupReq = 0;
   function renderWebsiteLookupReport(data){
@@ -5864,6 +5864,7 @@
     const activity = ext.activity || [], sources = ext.sources || [];
     const current = extensionAnalyticsFilters;
     const option = (value, label, selectedValue) => `<option value="${esc(value)}"${value === selectedValue ? " selected" : ""}>${esc(label)}</option>`;
+    const teamOptions = (ext.team_options || []).map(t => option(t.team_id, t.name, current.team_id)).join("");
     const memberOptions = (ext.member_options || []).map(m => option(m.user_id, m.name || m.email || "Team member", current.member_id)).join("");
     const platformOptions = (ext.platform_options || ext.source_options || []).map(s => option(s, s, current.platform)).join("");
     const providerOptions = (ext.provider_options || []).map(s => option(s, s, current.provider)).join("");
@@ -5872,12 +5873,13 @@
       : emptyState("No source activity", "Sources appear after an extension check.", "fa-puzzle-piece");
     const pageCount = Math.max(1, Math.ceil((ext.activity_total || 0) / (ext.activity_page_size || 50)));
     return `<div class="an-section"><h2>MedHunt extension analytics</h2>
-      <p class="team-note">${ext.scope === "organization" ? "Organization-wide usage" : "Your usage"}. Daily totals use UTC dates; event times use your local time.</p>
+      <p class="team-note">${ext.team ? `Team usage: ${esc(ext.team.name)}` : ext.scope === "organization" ? "Organization-wide usage" : ext.scope === "team" ? "Your team usage" : "Your usage"}. Daily totals use UTC dates; event times use your local time.</p>
       ${ext.error ? `<p class="team-note" role="alert">${esc(ext.error)}</p>` : ""}
       <div class="extension-filters">
         <label>Period<select class="input" data-extension-filter="days">${[7,30,90,365].map(n => option(n, `Last ${n} days`, current.days)).join("")}</select></label>
         <label>From (UTC)<input class="input" type="date" data-extension-filter="date_from" value="${esc(current.date_from)}"></label>
         <label>To (UTC)<input class="input" type="date" data-extension-filter="date_to" value="${esc(current.date_to)}"></label>
+        ${["organization", "team"].includes(ext.scope) && teamOptions ? `<label>Team<select class="input" data-extension-filter="team_id">${option("", "All teams", current.team_id)}${teamOptions}</select></label>` : ""}
         ${ext.scope === "organization" ? `<label>Member<select class="input" data-extension-filter="member_id">${option("", "All members", current.member_id)}${memberOptions}</select></label>` : ""}
         <label>Platform<select class="input" data-extension-filter="platform">${option("", "All platforms", current.platform)}${platformOptions}</select></label>
         <label>Lookup provider<select class="input" data-extension-filter="provider">${option("", "All providers", current.provider)}${providerOptions}</select></label>
@@ -5993,6 +5995,7 @@
   function extensionAnalyticsRequest(activeOrgId){
     const params = new URLSearchParams({
       days:String(extensionAnalyticsFilters.days),
+      team_id:extensionAnalyticsFilters.team_id,
       member_id:extensionAnalyticsFilters.member_id,
       platform:extensionAnalyticsFilters.platform,
       provider:extensionAnalyticsFilters.provider,
@@ -6076,6 +6079,7 @@
       const activeOrgId = S.employer && S.employer.employer_id || "";
       if (extensionAnalyticsFilters.orgId !== activeOrgId) {
         extensionAnalyticsFilters.orgId = activeOrgId;
+        extensionAnalyticsFilters.team_id = "";
         extensionAnalyticsFilters.member_id = "";
         extensionAnalyticsFilters.platform = "";
         extensionAnalyticsFilters.provider = "";
@@ -6176,6 +6180,7 @@
         const field = event.target.dataset.extensionFilter;
         if (!field) return;
         extensionAnalyticsFilters[field] = field === "days" ? Number(event.target.value) : event.target.value;
+        if (field === "team_id") extensionAnalyticsFilters.member_id = "";
         extensionAnalyticsFilters.page = 1;
         loadExtensionAnalyticsOnly();
       };
