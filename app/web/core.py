@@ -37,6 +37,7 @@ def _asset_version() -> str:
     files = (
         "css/app.css", "css/launch-board.css", "css/legal.css",
         "js/launch-board.js", "medhunt-logo.jpg", "favicon.svg",
+        "clinical-team.webp", "recruiter.webp", "care-team.webp",
         "vendor/fontawesome/css/all.min.css",
         "vendor/fontawesome/webfonts/fa-solid-900.woff2",
         "vendor/fontawesome/webfonts/fa-regular-400.woff2",

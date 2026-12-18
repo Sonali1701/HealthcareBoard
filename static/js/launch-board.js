@@ -280,36 +280,66 @@
     if (m){ m.className = "verify-msg" + (kind ? " " + kind : ""); m.textContent = text; }
   }
 
-  function showAuthMode(mode){
-    S.authMode = mode;
-    $$(".auth-tab").forEach(b => b.classList.toggle("active", b.dataset.authMode === mode));
-    $("#signup-fields").classList.toggle("open", mode === "signup");
-    $("#auth-title").textContent = mode === "signup" ? "Create your account" : "Welcome back";
-    $("#auth-subtitle").textContent = mode === "signup" ? "Join MedHunt in seconds." : "Sign in to access your workspace.";
-    $("#auth-submit").textContent = mode === "signup" ? "Create account" : "Sign in";
-    $("#auth-hint").classList.toggle("show", mode === "signup");
-    $("#auth-forgot").classList.toggle("hidden", mode === "signup");
-    $("#signup-agree-row").classList.toggle("show", mode === "signup");
-    $("#auth-password").setAttribute("autocomplete", mode === "signup" ? "new-password" : "current-password");
+  function setPasswordVisible(visible){
+    $("#auth-password").type = visible ? "text" : "password";
+    $("#auth-pw-toggle").setAttribute("aria-label", visible ? "Hide password" : "Show password");
+    $("#auth-pw-toggle i").className = visible ? "fas fa-eye-slash" : "fas fa-eye";
+  }
+
+  function clearAuthError(){
     $("#auth-error").textContent = "";
+    $$("#auth-form [aria-invalid]").forEach(el => el.removeAttribute("aria-invalid"));
+  }
+
+  function showAuthMode(mode){
+    const signup = mode === "signup";
+    S.authMode = mode;
+    $("#signup-fields").hidden = !signup;
+    $("#auth-title").textContent = signup ? "Create your account" : "Welcome back";
+    $("#auth-subtitle").textContent = signup ? "Choose how you’ll use MedHunt." : "Sign in to your MedHunt account.";
+    $("#auth-submit").textContent = signup ? "Create account" : "Sign in";
+    $("#auth-prompt").textContent = signup ? "Already have an account?" : "New to MedHunt?";
+    $("#auth-switch").textContent = signup ? "Sign in" : "Create account";
+    $("#auth-hint").hidden = !signup;
+    $("#auth-forgot").hidden = signup;
+    $("#signup-agree-row").hidden = !signup;
+    $("#auth-agree").disabled = !signup;
+    $("#auth-agree").checked = false;
+    const password = $("#auth-password");
+    password.autocomplete = signup ? "new-password" : "current-password";
+    if (signup) password.setAttribute("aria-describedby", "auth-hint");
+    else password.removeAttribute("aria-describedby");
+    password.value = "";
+    setPasswordVisible(false);
+    clearAuthError();
   }
 
   async function submitAuth(){
+    const btn = $("#auth-submit");
+    if (btn.disabled) return;
     const err = $("#auth-error");
     const emailInput = $("#auth-email");
     const email = emailInput.value.trim();
     const password = $("#auth-password").value;
-    err.textContent = "";
-    if (!email || !password) { err.textContent = "Email and password are required."; return; }
-    if (!emailInput.checkValidity()) { err.textContent = "Enter a valid email address."; emailInput.focus(); return; }
     const mode = S.authMode;
-    const btn = $("#auth-submit");
-    btn.disabled = true; btn.textContent = "Please wait…";
+    clearAuthError();
+    function invalid(input, message){
+      err.textContent = message;
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    }
+    if (!email || !emailInput.checkValidity()) return invalid(emailInput, "Enter a valid email address.");
+    if (!password) return invalid($("#auth-password"), "Enter your password.");
+    if (mode === "signup"){
+      const length = Array.from(password).length;
+      if (length < 8 || length > 128) return invalid($("#auth-password"), "Use 8 to 128 characters for your password.");
+      if (!$("#auth-agree").checked) return invalid($("#auth-agree"), "Agree to the Terms of Service and Privacy Policy to continue.");
+    }
+    btn.disabled = true;
+    $("#auth-switch").disabled = true;
+    btn.textContent = mode === "signup" ? "Creating account…" : "Signing in…";
     try {
       if (mode === "signup") {
-        if (password.length < 8) throw new Error("Password must be at least 8 characters.");
-        if (!$("#auth-agree").checked)
-          throw new Error("Please agree to the Terms of Service and Privacy Policy to continue.");
         await register({
           email, password,
           role: $("input[name='signup-role']:checked").value,
@@ -321,13 +351,12 @@
       }
       await startApp();
     } catch(e) {
-      btn.disabled = false;
-      btn.textContent = S.authMode === "signup" ? "Create account" : "Sign in";
       let hasInvite = false;
       try { hasInvite = !!localStorage.getItem("hb_invite"); } catch(_) {}
       if (mode === "signup" && hasInvite
           && (e.status === 409 || /already (has an account|registered)/i.test(e.message || ""))) {
-        showAuthMode("login");
+        history.replaceState(history.state, "", "#login");
+        showAuth("login");
         emailInput.value = email;
         err.textContent = "This email already has a MedHunt account. Sign in with that account to accept the invitation. If you need to reset its password, use Forgot password; the invitation will stay saved.";
         return;
@@ -335,6 +364,10 @@
       if (S.authMode === mode) err.textContent = hasInvite && S.authMode === "login" && e.status === 401
         ? "That password did not match this MedHunt account. Use Forgot password if needed; your invitation is still saved."
         : (e.message || "Authentication failed.");
+    } finally {
+      btn.disabled = false;
+      $("#auth-switch").disabled = false;
+      btn.textContent = S.authMode === "signup" ? "Create account" : "Sign in";
     }
   }
 
@@ -4054,24 +4087,158 @@
     }, 0));
   }
 
-  function wire(){
-    // Landing → sign-in, and back. Any element with data-auth-open opens the
-    // auth screen in the requested mode.
-    $$("[data-auth-open]").forEach(b => b.addEventListener("click", e => {
-      e.preventDefault();
-      const signupRole = b.dataset.signupRole;
-      if (signupRole) {
-        const roleInput = document.querySelector(`input[name="signup-role"][value="${signupRole}"]`);
-        if (roleInput) roleInput.checked = true;
+  // Keep the public tour entirely local. Never query the private directories.
+  function wireHomeDemo(){
+    const specialty = $("#lp-specialty");
+    const profiles = $$("#lp-matches li");
+    const saved = new Set();
+    const overview = $(".lp-overview");
+    const results = $(".lp-results");
+    $("#lp-total").textContent = profiles.length;
+    $("#lp-areas").textContent = new Set(profiles.map(row => row.dataset.specialty)).size;
+    let inPool = false;
+    function renderTour(){
+      overview.hidden = true;
+      results.hidden = false;
+      $("#lp-dashboard").setAttribute("aria-pressed", "false");
+      $("#lp-search").setAttribute("aria-pressed", String(!inPool));
+      $("#lp-pool").setAttribute("aria-pressed", String(inPool));
+      $("#lp-saved").textContent = saved.size;
+      $("#lp-demo-title").textContent = inPool ? "Talent pool" : "Candidate search";
+      specialty.hidden = inPool;
+      $("#lp-pool-empty").hidden = !inPool || saved.size > 0;
+      let count = 0;
+      for (const row of profiles){
+        const selected = saved.has(row);
+        row.hidden = inPool ? !selected : !!specialty.value && row.dataset.specialty !== specialty.value;
+        if (!row.hidden) count++;
+        const name = $("strong", row).textContent;
+        const button = $("button", row);
+        button.setAttribute("aria-pressed", String(selected));
+        button.setAttribute("aria-label", selected ? "Remove " + name + " from sample pool" : "Save " + name + " to sample pool");
+        $("span", button).textContent = inPool ? "Remove" : selected ? "Saved" : "Save";
+        $("i", button).className = inPool ? "fas fa-minus" : selected ? "fas fa-check" : "fas fa-plus";
       }
-      showAuth(b.dataset.authOpen);
-    }));
-    const authBack = $("#auth-back");
-    if (authBack) authBack.onclick = showLanding;
-    $$(".auth-tab").forEach(b => b.onclick = () => showAuthMode(b.dataset.authMode));
-    $("#auth-submit").onclick = submitAuth;
-    $("#auth-password").addEventListener("keydown", e => { if (e.key === "Enter") submitAuth(); });
-    $("#auth-email").addEventListener("keydown", e => { if (e.key === "Enter") $("#auth-password").focus(); });
+      $("#lp-count").textContent = inPool
+        ? count + (count === 1 ? " saved candidate" : " saved candidates")
+        : count + (count === 1 ? " sample match" : " sample matches") + " · " + saved.size + " saved";
+    }
+    function search(area){
+      inPool = false;
+      specialty.value = area;
+      renderTour();
+    }
+    for (const row of profiles){
+      $("button", row).onclick = () => {
+        if (saved.has(row)) saved.delete(row);
+        else saved.add(row);
+        renderTour();
+        if (inPool) $("#lp-pool").focus({preventScroll:true});
+      };
+    }
+    $("#lp-dashboard").onclick = () => {
+      $("#lp-search").setAttribute("aria-pressed", "false");
+      $("#lp-pool").setAttribute("aria-pressed", "false");
+      $("#lp-dashboard").setAttribute("aria-pressed", "true");
+      results.hidden = true;
+      overview.hidden = false;
+      $("#lp-total-saved").textContent = saved.size;
+      $("#lp-pool-summary").textContent = saved.size
+        ? Array.from(saved, row => $("strong", row).textContent).join(" · ")
+        : "Save a candidate to start your shortlist.";
+      $("#lp-next").textContent = saved.size ? "View talent pool →" : "Browse candidates →";
+    };
+    $("#lp-next").onclick = () => {
+      const destination = saved.size ? $("#lp-pool") : $("#lp-search");
+      destination.click();
+      destination.focus({preventScroll:true});
+    };
+    specialty.onchange = renderTour;
+    $("#lp-pool").onclick = () => { inPool = true; renderTour(); };
+    $("#lp-search").onclick = () => search(specialty.value);
+    $("#lp-return").onclick = () => { search(specialty.value); specialty.focus(); };
+    $$("#landing [data-area]").forEach(link => link.onclick = () => search(link.dataset.area));
+    renderTour();
+
+    const examples = {
+      ICU: ["Find registered nurses in Austin who work in intensive care.", "Registered nurse", "ICU"],
+      Medicine: ["Show me family medicine physicians in Austin, Texas.", "Physician", "Family medicine"],
+      Therapy: ["Find physical therapists in Austin with orthopedic experience.", "Physical therapist", "Orthopedics"]
+    };
+    const choices = $$(".lp-examples button");
+    function showExample(choice){
+      const area = choice.dataset.example;
+      const [query, role, focus] = examples[area];
+      choices.forEach(button => button.setAttribute("aria-pressed", String(button === choice)));
+      $("#lp-query").textContent = query;
+      $("#lp-tokens").replaceChildren(...[role, focus, "Austin, TX"].map(value => {
+        const token = document.createElement("li");
+        token.textContent = value;
+        return token;
+      }));
+      $("#lp-try").onclick = () => search(area);
+    }
+    choices.forEach(button => button.onclick = () => showExample(button));
+    showExample(choices[0]);
+  }
+
+  function wirePublicEntry(){
+    const menu = $("#lp-menu");
+    const closeMenu = () => menu.setAttribute("aria-expanded", "false");
+    $("#lp-links").addEventListener("focusout", e => {
+      if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== menu) closeMenu();
+    });
+    menu.onclick = () => {
+      const opening = menu.getAttribute("aria-expanded") !== "true";
+      menu.setAttribute("aria-expanded", String(opening));
+      if (opening) $("#lp-links a").focus();
+    };
+    document.addEventListener("click", e => { if (!menu.contains(e.target)) closeMenu(); });
+    $("#landing").addEventListener("keydown", e => {
+      if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true"){
+        closeMenu();
+        menu.focus();
+      }
+    });
+    $$(".lp-switch button").forEach(button => button.onclick = () => {
+      $("#lp-start").dataset.signupRole = button.dataset.role;
+      $$(".lp-switch button").forEach(option => {
+        option.setAttribute("aria-pressed", String(option === button));
+        document.getElementById(option.getAttribute("aria-controls")).hidden = option !== button;
+      });
+    });
+    wireHomeDemo();
+
+    $$("[data-auth-open]").forEach(button => button.onclick = () => {
+      const mode = button.dataset.authOpen;
+      const role = button.dataset.signupRole || "job_seeker";
+      history.pushState({fromHome:true, role}, "", "#" + mode);
+      showAuth(mode, role);
+    });
+    $("#auth-back").onclick = () => {
+      if (history.state?.fromHome) history.back();
+      else {
+        history.replaceState(null, "", location.pathname + location.search);
+        showLanding();
+      }
+    };
+    $("#auth-switch").onclick = () => {
+      const mode = S.authMode === "login" ? "signup" : "login";
+      history.replaceState(history.state, "", "#" + mode);
+      showAuth(mode);
+    };
+    window.addEventListener("popstate", () => {
+      // Never bring public forms back over a signed-in or pending account.
+      if (!$("#auth-gate").classList.contains("hidden") || !$("#landing").classList.contains("hidden")){
+        showPublicView();
+      }
+    });
+    $$("input[name='signup-role']").forEach(input => input.onchange = () => {
+      history.replaceState({...history.state, role:input.value}, "", location.href);
+    });
+    $("#auth-form").onsubmit = event => { event.preventDefault(); submitAuth(); };
+    $("#auth-form").oninput = clearAuthError;
+    $("#auth-pw-toggle").onclick = () => setPasswordVisible($("#auth-password").type === "password");
     const forgot = $("#auth-forgot");
     if (forgot) forgot.onclick = async () => {
       const v = await formDialog({
@@ -4088,8 +4255,10 @@
       toast("If that address has an account, a reset link is on its way.",
             {title:"Check your email", ms:6000});
     };
-    const pwt = $("#auth-pw-toggle");
-    if (pwt) pwt.onclick = () => { const i = $("#auth-password"); const show = i.type === "password"; i.type = show ? "text" : "password"; pwt.innerHTML = show ? '<i class="fas fa-eye-slash"></i>' : '<i class="fas fa-eye"></i>'; };
+  }
+
+  function wire(){
+    wirePublicEntry();
     $$(".nav-item,.top-user,.top-actions .icon-btn,.credit-chip,.hero-band .btn,.logo").forEach(el => el.addEventListener("click", e => { const page = el.dataset.page; if (page) { e.preventDefault(); showPage(page); } }));
     const mobileMenu = $("#mobile-menu-toggle");
     if (mobileMenu) mobileMenu.onclick = () => setMobileMenu(mobileMenu.getAttribute("aria-expanded") !== "true");
@@ -7342,6 +7511,7 @@
     }
     if (token()) {
       const ok = await loadMe();
+      if (ok && location.hash) history.replaceState(null, "", location.pathname + location.search);
       if (ok === "pending") {
         // Joining the team does not need to wait for email verification. This
         // clears the owner's pending-invitation row as soon as signup succeeds;
@@ -7361,11 +7531,11 @@
     let invited = false;
     try { invited = !!localStorage.getItem("hb_invite"); } catch(_){}
     if (invited){
-      showAuth("signup");
+      showAuth(location.hash === "#login" ? "login" : "signup", "recruiter");
       toast("Create an account or sign in to accept your team invitation.",
             {kind:"info", ms:7000});
     } else {
-      showLanding();
+      showPublicView();
     }
   }
   async function acceptStashedInvite(){
@@ -7392,17 +7562,31 @@
   }
 
   // Public views: the marketing home and the sign-in screen it leads to.
+  function showPublicView(){
+    if (location.hash === "#signup" || location.hash === "#login"){
+      showAuth(location.hash.slice(1), history.state?.role);
+    } else showLanding();
+  }
   function showLanding(){
     $("#auth-gate").classList.add("hidden");
+    $("#auth-form").reset();
     $("#landing").classList.remove("hidden");
-    window.scrollTo(0, 0);
+    const section = document.getElementById(location.hash.slice(1));
+    if (section && $("#landing").contains(section)){
+      if (section.tagName === "DETAILS") section.open = true;
+      section.scrollIntoView();
+    } else $("#landing").scrollTop = 0;
   }
-  function showAuth(mode){
+  function showAuth(mode, role){
+    if (role) {
+      const radio = $$("input[name='signup-role']").find(input => input.value === role);
+      if (radio) radio.checked = true;
+    }
     $("#landing").classList.add("hidden");
     $("#auth-gate").classList.remove("hidden");
-    showAuthMode(mode === "signup" ? "signup" : "login");
-    window.scrollTo(0, 0);
-    setTimeout(() => { const el = $("#auth-email"); if (el) el.focus(); }, 60);
+    showAuthMode(mode);
+    $("#auth-gate").scrollTop = 0;
+    $(mode === "signup" ? "#auth-first" : "#auth-email").focus({preventScroll:true});
   }
   wire();
   startApp();

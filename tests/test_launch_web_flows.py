@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.database import Base, get_db
-from app.main import _public_stats_uncached, app
+from app.main import app
 from app.models import Application, CreditAccount, Employer, JobPosting, MatchRun, Profile, User
 from app.routers.admin import _overview_profile_counts
 from app.routers.profiles import _copilot_rule_filters
@@ -56,44 +56,50 @@ class LaunchWebFlowTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(_overview_profile_counts(db), (0, 0, False))
 
-    def test_public_stats_are_exact_on_sqlite(self):
-        with self.sessions() as db:
-            db.add_all([
-                Profile(first_name="One", last_name="Nurse", state_code="TX",
-                        is_listable=True),
-                Profile(first_name="Two", last_name="Nurse", state_code="TX",
-                        is_listable=True),
-                Profile(first_name="Hidden", last_name="Nurse", state_code="CA",
-                        is_listable=False),
-            ])
-            owner = User(email="stats-owner@example.com", password_hash="unused",
-                         role="recruiter", status="active")
-            db.add(owner)
-            db.flush()
-            employer = Employer(owner_user_id=owner.user_id, org_name="Stats Clinic")
-            db.add(employer)
-            db.flush()
-            db.add(JobPosting(employer_id=employer.employer_id,
-                              title="Open role", status="active"))
-            db.commit()
-            self.assertEqual(_public_stats_uncached(db), {
-                "providers": 2, "providers_estimated": False,
-                "jobs": 1, "states": 1,
-            })
+    def test_public_stats_endpoint_is_independent_of_customer_records(self):
+        # The public endpoint now returns fixed figures, with no database query.
+        with mock.patch("app.main.SessionLocal") as session:
+            response = self.client.get("/api/public/stats")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.json()), {"providers", "states", "jobs"})
+        for count in response.json().values():
+            self.assertIsInstance(count, int)
+            self.assertGreaterEqual(count, 0)
+        session.assert_not_called()
 
-    def test_public_stats_use_profile_index_estimate_on_postgres(self):
-        db = mock.Mock()
-        db.get_bind.return_value.dialect.name = "postgresql"
-        results = [mock.Mock(), mock.Mock(), mock.Mock()]
-        results[0].scalar.return_value = 11600000
-        results[1].scalar.return_value = 51
-        results[2].scalar.return_value = 501
-        db.execute.side_effect = results
-        self.assertEqual(_public_stats_uncached(db), {
-            "providers": 11600000, "providers_estimated": True,
-            "jobs": 501, "states": 51,
-        })
-        self.assertEqual(db.execute.call_count, 3)
+    def test_public_home_exposes_both_signup_paths_and_signin(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('data-auth-open="login"', response.text)
+        for role in ("recruiter", "job_seeker"):
+            self.assertIn(f'data-auth-open="signup" data-signup-role="{role}"', response.text)
+            self.assertIn(f'name="signup-role" value="{role}"', response.text)
+        self.assertIn('id="auth-form"', response.text)
+        self.assertIn('id="auth-forgot"', response.text)
+        self.assertIn('id="auth-agree"', response.text)
+        self.assertIn('/assets/clinical-team.webp?v=', response.text)
+        image = self.client.get("/assets/clinical-team.webp")
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.headers["content-type"], "image/webp")
+
+    def test_home_tour_uses_public_examples_without_directory_queries(self):
+        with mock.patch("app.main.SessionLocal") as session:
+            response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        # The HTML middleware opens a session even for an anonymous visitor.
+        # Only closing it is expected. No record queries should run.
+        self.assertEqual(session.return_value.method_calls, [mock.call.close()])
+        home = response.text.split('id="auth-gate"', 1)[0]
+        self.assertIn("fictional profiles", home)
+        self.assertIn('id="lp-dashboard"', home)
+        self.assertIn('id="lp-pool"', home)
+        for specialty in ("ICU", "Pediatrics", "Medicine", "Therapy", "Imaging", "Behavioral"):
+            self.assertIn(f'data-area="{specialty}"', home)
+            self.assertIn(f'data-specialty="{specialty}"', home)
+            self.assertIn(f'<option value="{specialty}"', home)
+        for image in ("recruiter.webp", "care-team.webp"):
+            self.assertIn(f'/assets/{image}?v=', home)
+            self.assertEqual(self.client.get(f"/assets/{image}").status_code, 200)
 
     def test_web_signup_login_and_local_redirect(self):
         page = self.client.get("/app/signup")

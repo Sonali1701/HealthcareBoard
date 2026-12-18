@@ -19,221 +19,332 @@
   <div class="boot-text">Loading your workspace…</div>
 </div>
 
-<!-- Public marketing home — shown first; customers never hit a raw login wall. -->
+<!-- Public home and account entry share the API-backed launch board. -->
 <div id="landing" class="landing hidden">
   <header class="lp-nav">
-    <div class="lp-nav-inner">
-      <a class="lp-logo" href="#top" aria-label="MedHunt home"><img class="product-logo lp-logo-image" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt"></a>
-      <nav class="lp-links">
-        <a href="#platform">Platform</a>
-        <a href="#pipeline">How it works</a>
-        <a href="#data-privacy">Profile guidance</a>
+    <div class="lp-inner lp-bar">
+      <a href="#top" aria-label="MedHunt home"><img class="product-logo" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt"></a>
+      <nav id="lp-links" aria-label="Main">
+        <a href="#platform">Product tour</a>
+        <a href="#recruiters">Recruiters</a>
+        <a href="#professionals">Professionals</a>
+        <a href="#ai-search">AI Search</a>
         <a href="#faq">FAQ</a>
-        <button class="lp-signin" data-auth-open="login">Sign in</button>
-        <button class="btn primary" data-auth-open="signup">Create an account</button>
       </nav>
+      <div class="lp-actions">
+        <button data-auth-open="login">Sign in</button>
+        <button class="mh-button" data-auth-open="signup">Sign up</button>
+        <button id="lp-menu" aria-controls="lp-links" aria-expanded="false" aria-label="Menu"><i class="fas fa-bars" aria-hidden="true"></i></button>
+      </div>
     </div>
   </header>
 
-  <section class="lp-hero" id="top">
-    <div class="lp-hero-inner">
-      <div class="lp-hero-copy">
-        <span class="lp-kicker">Healthcare hiring, in one workspace</span>
-        <h1>Find healthcare talent.<br><em>Move work forward.</em></h1>
-        <p>Explore healthcare roles or search provider records by specialty, credential and location. MedHunt brings candidate discovery and recruiting workflows into one workspace.</p>
-        <div class="lp-cta-row">
-          <button class="btn primary lg" data-auth-open="signup" data-signup-role="job_seeker"><i class="fas fa-user-nurse"></i> Find jobs</button>
-          <a class="lp-secondary" href="#who">Explore agency tools <i class="fas fa-arrow-right"></i></a>
-        </div>
-      </div>
-
-      <div class="lp-hero-stage">
-        <div class="lp-console">
-          <div class="lp-console-top"><span class="lp-tab active">Provider directory</span><span class="lp-preview-label"><i class="fas fa-wand-magic-sparkles"></i> Product preview</span></div>
-          <div class="lp-query"><i class="fas fa-magnifying-glass"></i><span>Registered Nurse &nbsp; · &nbsp; Texas</span><span class="lp-query-filter">2 filters</span></div>
-          <div class="lp-rows">
-            <div class="lp-row"><span class="lp-mono-av"><i class="fas fa-user-nurse"></i></span><div class="lp-rmeta"><b>Provider record</b><span>Registered Nurse &nbsp;·&nbsp; Austin, TX</span></div><span class="lp-record-tag">Profile</span></div>
-            <div class="lp-row"><span class="lp-mono-av lp-avatar-alt"><i class="fas fa-user-nurse"></i></span><div class="lp-rmeta"><b>Provider record</b><span>Family Nurse Practitioner &nbsp;·&nbsp; Dallas, TX</span></div><span class="lp-record-tag">Profile</span></div>
-            <div class="lp-row"><span class="lp-mono-av lp-avatar-teal"><i class="fas fa-user-nurse"></i></span><div class="lp-rmeta"><b>Provider record</b><span>Licensed Practical Nurse &nbsp;·&nbsp; Houston, TX</span></div><span class="lp-record-tag">Profile</span></div>
+  <main>
+    <section class="lp-hero" id="top">
+      <div class="lp-inner lp-intro">
+        <div>
+          <div class="lp-caption"><i class="fas fa-heart-pulse" aria-hidden="true"></i> Careers &amp; recruitment</div>
+          <h1>Find your fit<br>in <span>healthcare.</span></h1>
+          <p>Search for healthcare talent by specialty and location, or find a job that fits your skills.</p>
+          <div class="lp-actions">
+            <button class="mh-button" data-auth-open="signup" data-signup-role="recruiter">I’m hiring <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+            <button class="mh-button mh-outline" data-auth-open="signup" data-signup-role="job_seeker">I’m looking for work <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
           </div>
-          <div class="lp-console-foot"><i class="fas fa-circle-info"></i>Illustrative profile preview.</div>
+          <small>Choose an option to create your account.</small>
         </div>
-        <div class="lp-preview-note"><span class="lp-preview-note-icon"><i class="fas fa-location-dot"></i></span><span><b>Search with useful filters</b><small>Specialty, credential, state and location</small></span><i class="fas fa-arrow-right lp-preview-arrow"></i></div>
-      </div>
-    </div>
-  </section>
-
-  <section class="lp-lanes" id="who">
-    <div class="lp-inner">
-      <div class="lp-lane-grid">
-        <div class="lp-lane">
-          <span class="lp-lane-tag"><i class="fas fa-user-nurse"></i>For healthcare professionals</span>
-          <h2>Find your next healthcare role.</h2>
-          <ul class="lp-lane-list">
-            <li><i class="fas fa-magnifying-glass"></i><span><b>Explore healthcare roles.</b> Search opportunities by role, specialty and location.</span></li>
-            <li><i class="fas fa-user-shield"></i><span><b>Manage your professional profile.</b> Keep your experience and credentials together in your MedHunt account.</span></li>
-            <li><i class="fas fa-comments"></i><span><b>Keep your search organized.</b> Follow applications and messages from one workspace.</span></li>
-          </ul>
-          <button class="btn primary" data-auth-open="signup" data-signup-role="job_seeker">Explore job seeker tools</button>
-        </div>
-        <div class="lp-lane lp-lane-agency">
-          <span class="lp-lane-tag"><i class="fas fa-briefcase"></i>For staffing agencies</span>
-          <h2>Source, organize and follow up.</h2>
-          <ul class="lp-lane-list">
-            <li><i class="fas fa-magnifying-glass"></i><span><b>Search provider records.</b> Narrow results by specialty, credential, state and location.</span></li>
-            <li><i class="fas fa-sliders"></i><span><b>Refine your search.</b> Narrow results with the filters available in your workspace.</span></li>
-            <li><i class="fas fa-folder-open"></i><span><b>Organize recruiting work.</b> Use candidate pools, submissions and placement tools in one workspace.</span></li>
-          </ul>
-          <button class="btn primary" data-auth-open="signup" data-signup-role="recruiter">Create an agency account</button>
+        <div class="lp-portrait">
+          <img src="/assets/clinical-team.webp?v={{ asset_version }}" alt="" width="1254" height="1254" loading="lazy">
+          <a href="#platform" class="lp-sample" data-area="ICU">
+            <span class="lp-icon"><i class="fas fa-magnifying-glass" aria-hidden="true"></i></span>
+            <span><small>Try a sample search</small><strong>ICU nurses in Austin, TX</strong></span>
+            <i class="fas fa-arrow-down" aria-hidden="true"></i>
+          </a>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="lp-band">
-    <div class="lp-inner"><p>Search, organize and follow up with healthcare talent from one focused workspace.</p></div>
-  </section>
-
-  <section class="lp-section lp-trust" id="data-privacy">
-    <div class="lp-inner">
-      <div class="lp-trust-intro"><span class="lp-eyebrow">// A thoughtful recruiting workflow</span><h2 class="lp-h2">Use profile information thoughtfully.</h2><p>MedHunt brings provider discovery and recruiting workflows together. Profile details are a starting point; confirm role requirements and qualifications through your normal screening process.</p></div>
-      <div class="lp-trust-grid">
-        <article class="lp-trust-card"><span class="lp-trust-icon"><i class="fas fa-clipboard-check"></i></span><h3>Review the full picture</h3><p>Profiles can vary in completeness. Confirm experience, availability and role fit during your screening process.</p></article>
-        <article class="lp-trust-card"><span class="lp-trust-icon lp-trust-icon-blue"><i class="fas fa-id-card"></i></span><h3>Verify qualifications</h3><p>Confirm license status and credentials through the appropriate credentialing channels before hiring decisions.</p></article>
-        <article class="lp-trust-card"><span class="lp-trust-icon lp-trust-icon-green"><i class="fas fa-list-check"></i></span><h3>Keep your workflow organized</h3><p>Collect candidates into pools and manage submissions and placements in one recruiting workspace.</p></article>
+    <section class="lp-numbers" aria-label="Directory coverage">
+      <div class="lp-inner">
+        <dl>
+          <div><dt>Candidate profiles</dt><dd>1,123,708</dd></div>
+          <div><dt>Provider records</dt><dd>7,165,974</dd></div>
+          <div><dt>License records</dt><dd>783,342</dd></div>
+          <div><dt>U.S. states covered</dt><dd>50</dd></div>
+        </dl>
+        <small>Record counts as of December 13, 2026. A person may appear in more than one source.</small>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="lp-section" id="platform">
-    <div class="lp-inner">
-      <span class="lp-eyebrow">// For agencies: the workspace</span>
-      <h2 class="lp-h2">One workspace, the whole desk.</h2>
-      <div class="lp-bento">
-        <div class="lp-cell lp-cell-lg">
-          <div class="lp-cell-head"><h3>A directory built for staffing</h3>
-            <p>Search profiles by name, credential, specialty and location, with filters to narrow your results.</p></div>
-          <div class="lp-minitable" aria-label="Illustrative profile details">
-            <div class="lp-mt-row"><span>Provider name</span><span>Profile</span><span class="lp-mt-yr">Details</span></div>
-            <div class="lp-mt-row"><span>Credential</span><span>Profile</span><span class="lp-mt-yr">Details</span></div>
-            <div class="lp-mt-row"><span>Specialty</span><span>Profile</span><span class="lp-mt-yr">Details</span></div>
-            <div class="lp-mt-row"><span>Location</span><span>Profile</span><span class="lp-mt-yr">Details</span></div>
+    <section class="lp-demo" id="platform">
+      <div class="lp-inner lp-section">
+        <div class="lp-center">
+          <span class="lp-caption">Interactive product tour</span>
+          <h2>From a search to a shortlist.</h2>
+          <p>Filter fictional profiles by specialty, save a candidate and see your dashboard update.</p>
+        </div>
+        <div class="lp-workspace">
+          <div class="lp-rail">
+            <strong><i class="fas fa-heart-pulse" aria-hidden="true"></i> MedHunt</strong>
+            <div role="group" aria-label="Preview a recruiting workspace">
+              <button id="lp-dashboard" aria-pressed="false"><i class="fas fa-chart-column" aria-hidden="true"></i> Dashboard</button>
+              <button id="lp-search" aria-pressed="true"><i class="fas fa-magnifying-glass" aria-hidden="true"></i> Candidates</button>
+              <button id="lp-pool" aria-pressed="false"><i class="fas fa-layer-group" aria-hidden="true"></i> Talent pool <span id="lp-saved">0</span></button>
+            </div>
+          </div>
+          <div class="lp-overview" hidden>
+            <strong>Recruiting dashboard</strong>
+            <small>Sample workspace · Austin, TX</small>
+            <dl>
+              <div><dt>Profiles</dt><dd id="lp-total"></dd></div>
+              <div><dt>Specialties</dt><dd id="lp-areas"></dd></div>
+              <div><dt>Saved</dt><dd id="lp-total-saved"></dd></div>
+            </dl>
+            <h3>Your talent pool</h3>
+            <p id="lp-pool-summary"></p>
+            <button class="lp-text" id="lp-next"></button>
+          </div>
+          <div class="lp-results">
+            <div class="lp-section-head">
+              <strong id="lp-demo-title">Candidate search</strong>
+              <div class="lp-filters">
+                <span><i class="fas fa-location-dot" aria-hidden="true"></i> Austin, TX</span>
+                <select id="lp-specialty" aria-label="Sample specialty">
+                  <option value="">All specialties</option>
+                  <option value="ICU" selected>ICU nursing</option>
+                  <option value="Pediatrics">Pediatrics</option>
+                  <option value="Medicine">Family medicine</option>
+                  <option value="Therapy">Physical therapy</option>
+                  <option value="Imaging">Radiology</option>
+                  <option value="Behavioral">Behavioral health</option>
+                </select>
+              </div>
+            </div>
+            <ul id="lp-matches">
+              {% for area, initials, name, title, focus, credential in [
+                ("ICU", "JM", "Jordan M.", "Registered nurse", "Medical ICU", "RN"),
+                ("ICU", "SK", "Sam K.", "Registered nurse", "Cardiac ICU", "RN"),
+                ("ICU", "MB", "Morgan B.", "Registered nurse", "Surgical ICU", "RN"),
+                ("Pediatrics", "AL", "Avery L.", "Nurse practitioner", "Pediatrics", "PNP"),
+                ("Pediatrics", "RK", "Riley K.", "Registered nurse", "Pediatrics", "RN"),
+                ("Medicine", "DT", "Devon T.", "Physician", "Family medicine", "MD"),
+                ("Therapy", "ES", "Ellis S.", "Physical therapist", "Orthopedics", "DPT"),
+                ("Imaging", "CT", "Cameron T.", "Radiologic technologist", "Radiology", "RT"),
+                ("Behavioral", "AR", "Alex R.", "Clinical social worker", "Behavioral health", "LCSW")
+              ] %}
+              <li data-specialty="{{ area }}"{% if area != 'ICU' %} hidden{% endif %}>
+                <span class="lp-initials">{{ initials }}</span>
+                <div><strong>{{ name }}</strong><small>{{ title }}</small></div>
+                <span class="lp-focus">{{ focus }}</span><span class="lp-credential">{{ credential }}</span>
+                <button aria-pressed="false" aria-label="Save {{ name }} to sample pool"><i class="fas fa-plus" aria-hidden="true"></i><span>Save</span></button>
+              </li>
+              {% endfor %}
+            </ul>
+            <p id="lp-pool-empty" hidden>Save a candidate to see them here. <button id="lp-return">Browse candidates</button></p>
+            <small id="lp-count" role="status"></small>
           </div>
         </div>
-        <div class="lp-cell">
-          <h3>AI candidate search</h3>
-          <p>Describe who you need in plain language.</p>
-          <code class="lp-code">“ICU nurses in California, 10+ years, with resumes”</code>
+        <div class="lp-tour-bottom"><button class="lp-text" data-auth-open="signup" data-signup-role="recruiter">Create a recruiter account <i class="fas fa-arrow-right" aria-hidden="true"></i></button></div>
+      </div>
+    </section>
+
+    <section id="recruiters" class="lp-inner lp-section lp-story">
+      <img src="/assets/recruiter.webp?v={{ asset_version }}" width="1176" height="784" alt="" loading="lazy">
+      <div>
+        <span class="lp-caption">For recruiters</span>
+        <h2>Build a team around the care you provide.</h2>
+        <p>Start with a role and a location. Use candidate profiles and the NPI directory to find people with relevant experience.</p>
+        <ul>
+          <li>Review résumés and credentials where available.</li>
+          <li>Group potential hires by opening or specialty.</li>
+          <li>Follow outreach campaigns and candidate replies.</li>
+        </ul>
+        <button class="lp-text" data-auth-open="signup" data-signup-role="recruiter">Start hiring <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+      </div>
+    </section>
+    <section id="professionals" class="lp-inner lp-section lp-story">
+      <img src="/assets/care-team.webp?v={{ asset_version }}" width="1176" height="784" alt="" loading="lazy">
+      <div>
+        <span class="lp-caption">For healthcare professionals</span>
+        <h2>Find a role that fits your life.</h2>
+        <p>Looking for a travel assignment or a permanent position close to home? Set up your profile so you’re ready when the right job opens.</p>
+        <ul>
+          <li>Keep your résumé and credentials together.</li>
+          <li>Search by specialty, work type and location.</li>
+          <li>Save openings and track your applications.</li>
+        </ul>
+        <button class="lp-text" data-auth-open="signup" data-signup-role="job_seeker">Create a professional profile <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+      </div>
+    </section>
+
+    <section class="lp-ai" id="ai-search">
+      <div class="lp-inner lp-section">
+        <div>
+          <span class="lp-caption"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i> AI Search</span>
+          <h2>Describe who you need.</h2>
+          <p>MedHunt turns a plain English search into filters and shows what each directory can match.</p>
+          <small>Choose a preset to preview the filters. This demo uses sample data.</small>
         </div>
-        <div class="lp-cell"><h3>Candidate organization</h3><p>Group candidates into pools, manage submissions and keep placement progress visible to your team.</p></div>
-        <div class="lp-cell">
-          <h3>Pools &amp; outreach</h3>
-          <p>Keep candidates organized in pools and manage outreach from your recruiting workspace.</p>
+        <div class="lp-examples">
+          <div role="group" aria-label="Example searches">
+            <button data-example="ICU" aria-pressed="true">ICU nurses</button>
+            <button data-example="Medicine" aria-pressed="false">Physicians</button>
+            <button data-example="Therapy" aria-pressed="false">Therapists</button>
+          </div>
+          <div class="lp-prompt">
+            <div aria-live="polite">
+              <strong id="lp-query"></strong>
+              <ul id="lp-tokens" aria-label="Example filters"></ul>
+            </div>
+            <a href="#platform" id="lp-try" class="lp-text">See sample matches <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+          </div>
         </div>
-        <div class="lp-cell lp-cell-money">
-          <h3>Submit, place &amp; bill</h3>
-          <p>Put candidates to client facilities and track each to placement.</p>
-          <div class="lp-money-row"><span>realized margin</span><b>bill − pay</b></div>
+      </div>
+    </section>
+
+    <section class="lp-inner lp-section" id="specialties">
+      <div class="lp-center">
+        <span class="lp-caption">Explore specialties</span>
+        <h2>Who are you looking for?</h2>
+        <p>Pick a specialty to see example profiles from Austin.</p>
+      </div>
+      <div class="lp-disciplines">
+        {% for area, icon, name in [
+          ("ICU", "heart-pulse", "Critical care nursing"),
+          ("Medicine", "stethoscope", "Family medicine"),
+          ("Pediatrics", "baby", "Pediatrics"),
+          ("Therapy", "person-walking", "Physical therapy"),
+          ("Imaging", "x-ray", "Radiology"),
+          ("Behavioral", "brain", "Behavioral health")
+        ] %}
+        <a href="#platform" data-area="{{ area }}"><i class="fas fa-{{ icon }}" aria-hidden="true"></i>{{ name }}<i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="lp-inner lp-section" id="pipeline">
+      <div class="lp-section-head">
+        <h2>How it works</h2>
+        <div class="lp-switch" role="group" aria-label="Show steps for">
+          <button aria-pressed="true" aria-controls="lp-recruiters" data-role="recruiter">Recruiters</button>
+          <button aria-pressed="false" aria-controls="lp-professionals" data-role="job_seeker">Healthcare professionals</button>
         </div>
       </div>
-    </div>
-  </section>
+      <ol class="lp-steps" id="lp-recruiters">
+        <li><i class="fas fa-sliders" aria-hidden="true"></i><h3>Find candidates</h3><p>Filter candidate records and the provider directory by specialty, credentials and location.</p></li>
+        <li><i class="fas fa-folder-open" aria-hidden="true"></i><h3>Build a shortlist</h3><p>Review experience and available résumés. Save people to a talent pool for each open role.</p></li>
+        <li><i class="fas fa-comments" aria-hidden="true"></i><h3>Start a conversation</h3><p>Reach out to your shortlist and follow up on candidate replies from your workspace.</p></li>
+      </ol>
+      <ol class="lp-steps" id="lp-professionals" hidden>
+        <li><i class="fas fa-id-card" aria-hidden="true"></i><h3>Introduce yourself</h3><p>Add your specialty, credentials and work history to your professional profile.</p></li>
+        <li><i class="fas fa-briefcase" aria-hidden="true"></i><h3>Explore open roles</h3><p>Look for healthcare jobs by location and specialty. Save the openings you want to revisit.</p></li>
+        <li><i class="fas fa-comments" aria-hidden="true"></i><h3>Stay in touch</h3><p>Track applications and respond to messages from hiring teams in one place.</p></li>
+      </ol>
+    </section>
 
-  <section class="lp-section lp-pipeline-sec" id="pipeline">
-    <div class="lp-inner">
-      <span class="lp-eyebrow">// The workflow</span>
-      <h2 class="lp-h2">From provider search to organized follow-up.</h2>
-      <div class="lp-pipeline">
-        <div class="lp-stage"><span class="lp-stage-n">01</span><h3>Search</h3><p>Filter provider records by specialty, credential and location.</p></div>
-        <div class="lp-stage"><span class="lp-stage-n">02</span><h3>Review</h3><p>Review profile details and shortlist candidates for your open roles.</p></div>
-        <div class="lp-stage"><span class="lp-stage-n">03</span><h3>Organize</h3><p>Save candidates to pools and keep recruiting work together.</p></div>
-        <div class="lp-stage lp-stage-end"><span class="lp-stage-n">04</span><h3>Track</h3><p>Manage submissions and placements through your workflow.</p></div>
+    <section class="lp-why" id="why">
+      <div class="lp-inner lp-section lp-columns">
+        <div>
+          <span class="lp-caption">Why MedHunt</span>
+          <h2>Built for the details of healthcare hiring.</h2>
+        </div>
+        <div class="lp-reasons">
+          <article>
+            <i class="fas fa-address-card" aria-hidden="true"></i>
+            <div><h3>See the source of each record</h3><p>Distinguish a provider listing from a candidate profile so you know which details to confirm.</p></div>
+          </article>
+          <article>
+            <i class="fas fa-map-location-dot" aria-hidden="true"></i>
+            <div><h3>Search beyond city limits</h3><p>Enter a ZIP code and choose a distance to include nearby communities.</p></div>
+          </article>
+          <article>
+            <i class="fas fa-calculator" aria-hidden="true"></i>
+            <div><h3>Compare pay packages</h3><p>Recruiters can use the pay calculator to explore how hours, rates and stipends affect a travel assignment.</p></div>
+          </article>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="lp-section lp-faq" id="faq">
-    <div class="lp-inner lp-faq-layout">
-      <div class="lp-faq-intro"><span class="lp-eyebrow">// Frequently asked</span><h2 class="lp-h2">A few things to know.</h2><p>Helpful details for healthcare professionals and staffing teams.</p></div>
-      <div class="lp-faq-list">
-        <details class="lp-faq-item"><summary>How complete are provider profiles?<span></span></summary><p>Profile details vary. Confirm experience, availability and role requirements during your screening process.</p></details>
-        <details class="lp-faq-item"><summary>Are all qualifications independently verified?<span></span></summary><p>Use the appropriate credentialing channels to confirm license status and qualifications before hiring decisions.</p></details>
-        <details class="lp-faq-item"><summary>Can agencies organize candidates and submissions?<span></span></summary><p>Yes. MedHunt includes candidate pools and tools to manage submissions and placements.</p></details>
-        <details class="lp-faq-item"><summary>What can agencies search by?<span></span></summary><p>Search by name, credential, specialty, location and other available profile details. Filters help narrow results.</p></details>
-        <details class="lp-faq-item"><summary>How can healthcare professionals use MedHunt?<span></span></summary><p>Create an account to explore roles, maintain a professional profile and credentials, and manage applications and messages.</p></details>
+    <section id="data-privacy" class="lp-inner lp-guidance">
+      <i class="fas fa-shield-halved" aria-hidden="true"></i>
+      <div>
+        <h2>Privacy and profile quality</h2>
+        <p>Directory listings, license records and résumés may be incomplete or out of date. Confirm qualifications and availability before hiring. If a record about you needs attention, you can request a correction or removal.</p>
+        <div><a class="lp-text" href="/privacy">Read the privacy policy</a>
+        <a class="lp-text" href="mailto:info@medhunt.ai?subject=MedHunt%20Privacy%20Request">Contact the privacy team</a></div>
       </div>
-    </div>
-  </section>
-
-  <section class="lp-final">
-    <div class="lp-inner">
-      <h2>Bring your healthcare search into focus.</h2>
-      <p>Explore MedHunt as a healthcare professional or staffing agency.</p>
-      <div class="lp-final-cta">
-        <button class="btn lg lp-final-btn" data-auth-open="signup">Create an account</button>
-        <button class="lp-final-signin" data-auth-open="login">or sign in</button>
+    </section>
+    <section class="lp-inner lp-columns lp-section" id="faq">
+      <div><span class="lp-caption">Help center</span><h2>Frequently asked questions</h2></div>
+      <div>
+        <details><summary>Which account should I choose?</summary><p>Choose healthcare professional to look for work or recruiter to find candidates for your team.</p></details>
+        <details><summary>Can I try a search before signing up?</summary><p>Yes. The <a href="#platform">product tour</a> lets you filter fictional candidates and build a sample talent pool. To search the directories, sign in with a recruiter account.</p></details>
+        <details><summary>Does a listing mean someone is looking for work?</summary><p>No. A directory entry describes a professional record. Ask the person about their interest and availability before considering them for a role.</p></details>
+        <details><summary>Are qualifications verified?</summary><p>Verify license status with the relevant issuing body and check experience and qualifications through your screening process.</p></details>
+        <details><summary>Can I track more than one opening?</summary><p>Recruiters can create separate talent pools for each opening. Professionals can save jobs and follow their applications in My Applications.</p></details>
+        <details><summary>How do I reset my password?</summary><p>Open <button data-auth-open="login">Sign in</button> and select “Forgot password?” to request a reset link.</p></details>
       </div>
+    </section>
+    <section class="lp-end">
+      <div class="lp-inner lp-section-head">
+        <h2>Ready to find your fit?</h2>
+        <button class="mh-button" id="lp-start" data-auth-open="signup" data-signup-role="recruiter">Create account <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+      </div>
+    </section>
+  </main>
+  <footer class="lp-inner">
+    <div class="lp-foot-grid">
+      <a href="#top" aria-label="MedHunt home"><img class="product-logo" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt" loading="lazy"></a>
+      <nav aria-label="Product"><strong>Product</strong><a href="#platform">Product tour</a><a href="#ai-search">AI Search</a><a href="#specialties">Specialties</a></nav>
+      <nav aria-label="MedHunt"><strong>MedHunt</strong><a href="#why">Why MedHunt</a><a href="#recruiters">For recruiters</a><a href="#professionals">For professionals</a></nav>
+      <nav aria-label="Support"><strong>Support</strong><a href="#pipeline">How it works</a><a href="#faq">FAQ</a><a href="mailto:info@medhunt.ai">Contact us</a></nav>
+      <nav aria-label="Legal"><strong>Legal</strong><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="#data-privacy">Profile quality</a></nav>
     </div>
-  </section>
-
-  <footer class="lp-footer">
-    <div class="lp-inner lp-footer-inner">
-      <a class="lp-logo" href="#top" aria-label="MedHunt home"><img class="product-logo lp-logo-image" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt"></a>
-      <nav class="lp-foot-links">
-        <a href="#platform">Platform</a>
-        <a href="#pipeline">How it works</a>
-        <a href="#data-privacy">Profile guidance</a>
-        <a href="#faq">FAQ</a>
-        <button class="lp-textlink" data-auth-open="login">Sign in</button>
-        <a href="/terms">Terms</a>
-        <a href="/privacy">Privacy</a>
-      </nav>
-      <span class="lp-copy">© 2026 MedHunt</span>
-    </div>
+    <div class="lp-foot-base"><span>© 2026 MedHunt</span><a href="#top">Back to top <i class="fas fa-arrow-up" aria-hidden="true"></i></a></div>
   </footer>
 </div>
 
-<!-- Enterprise sign-in — reached from the landing, never shown as a raw wall. -->
 <div id="auth-gate" class="auth-gate hidden">
-  <div class="auth-shell">
-    <button class="auth-back" id="auth-back"><i class="fas fa-arrow-left"></i>Back to home</button>
-    <div class="auth-card">
-      <a class="auth-brand-row" href="/" aria-label="MedHunt home"><img class="product-logo auth-logo" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt"></a>
-      <div class="auth-tabs">
-        <button class="auth-tab active" data-auth-mode="login">Sign in</button>
-        <button class="auth-tab" data-auth-mode="signup">Create account</button>
-      </div>
-      <div id="auth-title" class="auth-title">Welcome back</div>
-      <div id="auth-subtitle" class="auth-subtitle">Sign in to your workspace.</div>
-      <div id="signup-fields" class="signup-fields">
-        <div class="field-label">I am a…</div>
-        <div class="role-pills">
-          <label class="role-pill selected"><input type="radio" name="signup-role" value="job_seeker" checked> <i class="fas fa-user-nurse"></i> Healthcare Professional</label>
-          <label class="role-pill"><input type="radio" name="signup-role" value="recruiter"> <i class="fas fa-briefcase"></i> Recruiter</label>
+  <main class="auth-shell">
+    <header>
+      <a href="/" aria-label="MedHunt home"><img class="product-logo" src="/assets/medhunt-logo.jpg?v={{ asset_version }}" alt="MedHunt"></a>
+      <button type="button" id="auth-back"><i class="fas fa-arrow-left" aria-hidden="true"></i> Back to home</button>
+    </header>
+    <form id="auth-form" aria-labelledby="auth-title" method="post" novalidate>
+      <h1 id="auth-title">Welcome back</h1>
+      <p id="auth-subtitle">Sign in to your MedHunt account.</p>
+      <div id="signup-fields" hidden>
+        <fieldset>
+          <legend>Account type</legend>
+          <div class="auth-roles">
+            <label><input type="radio" name="signup-role" value="job_seeker" checked> Healthcare professional</label>
+            <label><input type="radio" name="signup-role" value="recruiter"> Recruiter</label>
+          </div>
+        </fieldset>
+        <div class="auth-names">
+          <label>First name<input id="auth-first" autocomplete="given-name"></label>
+          <label>Last name<input id="auth-last" autocomplete="family-name"></label>
         </div>
-        <div class="split">
-          <input id="auth-first" class="input" placeholder="First name" autocomplete="given-name">
-          <input id="auth-last" class="input" placeholder="Last name" autocomplete="family-name">
-        </div>
       </div>
-      <input id="auth-email" class="input" type="email" placeholder="Work email" autocomplete="email">
-      <div class="pw-wrap">
-        <input id="auth-password" class="input" type="password" placeholder="Password" autocomplete="current-password">
-        <button type="button" id="auth-pw-toggle" class="pw-toggle" tabindex="-1" aria-label="Show password"><i class="fas fa-eye"></i></button>
+      <label>Email address<input id="auth-email" type="email" placeholder="you@example.com" autocomplete="username" required></label>
+      <div class="auth-password">
+        <div><label for="auth-password">Password</label><button type="button" class="auth-link" id="auth-forgot">Forgot password?</button></div>
+        <input id="auth-password" type="password" autocomplete="current-password" required>
+        <button type="button" id="auth-pw-toggle" aria-label="Show password"><i class="fas fa-eye" aria-hidden="true"></i></button>
       </div>
-      <div class="auth-row">
-        <span id="auth-hint" class="auth-hint">At least 8 characters.</span>
-        <button type="button" class="auth-link" id="auth-forgot">Forgot password?</button>
-      </div>
-      <label id="signup-agree-row" class="signup-agree-row">
-        <input type="checkbox" id="auth-agree">
+      <small id="auth-hint" hidden>Use 8 to 128 characters.</small>
+      <label id="signup-agree-row" hidden>
+        <input type="checkbox" id="auth-agree" required>
         <span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Service</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span>
       </label>
-      <div id="auth-error" class="form-error"></div>
-      <button id="auth-submit" class="btn primary full">Sign in</button>
-      <div class="auth-foot"><i class="fas fa-lock"></i>Protected workspace · your data stays private</div>
-    </div>
-  </div>
+      <div id="auth-error" role="alert"></div>
+      <button type="submit" id="auth-submit" class="mh-button">Sign in</button>
+      <div class="auth-switch"><span id="auth-prompt">New to MedHunt?</span> <button class="auth-link" id="auth-switch" type="button">Create account</button></div>
+    </form>
+  </main>
+  <aside class="auth-photo" aria-hidden="true">
+    <img src="/assets/clinical-team.webp?v={{ asset_version }}" loading="lazy" alt="">
+    <div><i class="fas fa-heart-pulse"></i><p>Healthcare starts<br>with people.</p></div>
+  </aside>
 </div>
 
 <div id="verify-gate" class="verify-gate hidden">
