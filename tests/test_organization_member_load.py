@@ -1,12 +1,13 @@
 """Organization member pages stay bounded as teams grow."""
 import unittest
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.models import (
-    Application, ApplicationStatus, Employer, EmployerMember, JobPosting,
+    Application, ApplicationStatus, Employer, EmployerMember, JobPosting, JobStatus,
     MedhuntMessagingPermission, MedhuntSmsSender, Profile, User, UserRole,
     UserStatus,
 )
@@ -50,6 +51,45 @@ class OrganizationMemberLoadTests(unittest.TestCase):
         finally:
             db.close()
             engine.dispose()
+
+    def test_active_preview_limits_rows_and_counts_only_the_selected_organizations_open_jobs(self):
+        engine = create_engine("sqlite:///:memory:", future=True)
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine, expire_on_commit=False)() as db:
+            owner = User(email="owner@example.com", password_hash="x", role=UserRole.recruiter)
+            other = User(email="other@example.com", password_hash="x", role=UserRole.recruiter)
+            db.add_all([owner, other])
+            db.flush()
+            org = Employer(owner_user_id=owner.user_id, org_name="Staffing")
+            external = Employer(owner_user_id=other.user_id, org_name="Other")
+            db.add_all([org, external])
+            db.flush()
+            db.add(JobPosting(employer_id=external.employer_id, title="External",
+                              status=JobStatus.active, is_urgent=True))
+            for state in JobStatus:
+                if state != JobStatus.active:
+                    db.add(JobPosting(employer_id=org.employer_id, title="Inactive",
+                                      status=state, is_urgent=True))
+            db.flush()
+            empty = my_employer_dashboard(owner, db, active_preview=True)
+            self.assertEqual(empty["kpis"]["open"], 0)
+            self.assertEqual(empty["jobs"], [])
+            db.add_all([JobPosting(employer_id=org.employer_id, title=f"Role {i}",
+                                   status=JobStatus.active, is_urgent=i == 0)
+                        for i in range(6)])
+            db.commit()
+            preview = my_employer_dashboard(owner, db, employer_id=org.employer_id,
+                                            active_preview=True)
+            self.assertEqual(preview["kpis"]["open"], 6)
+            self.assertEqual(len(preview["jobs"]), 4)
+            self.assertEqual(preview["jobs"][0]["title"], "Role 0")
+            self.assertTrue(all(job["title"].startswith("Role ") for job in preview["jobs"]))
+            self.assertEqual(preview["applicants"], [])
+            with self.assertRaises(HTTPException) as denied:
+                my_employer_dashboard(owner, db, employer_id=external.employer_id,
+                                      active_preview=True)
+            self.assertEqual(denied.exception.status_code, 403)
 
     def test_member_list_uses_bounded_queries_and_preserves_entitlements(self):
         engine = create_engine("sqlite:///:memory:", future=True)

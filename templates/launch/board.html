@@ -412,6 +412,7 @@
 
   <main class="main">
     <header class="topbar">
+      <div class="dash-caption">Dashboard <time id="dash-date"></time></div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
         <button class="icon-btn" data-page="messages" aria-label="Messages"><i class="fas fa-comment-dots"></i></button>
@@ -420,33 +421,43 @@
       </div>
     </header>
 
-    <section id="page-dashboard" class="page active">
-      <div class="dash-hero">
-        <div class="dash-hero-copy">
-          <span class="dash-eyebrow"><i class="fas fa-sparkles" aria-hidden="true"></i> Your workspace</span>
-          <h1 id="dash-title">Welcome to MedHunt</h1>
-          <p id="dash-sub">Loading your workspace...</p>
-          <button class="btn dash-primary-action" id="dash-cta" data-page="jobs"><i class="fas fa-briefcase" aria-hidden="true"></i>Find jobs<i class="fas fa-arrow-right" aria-hidden="true"></i></button>
-        </div>
-        <div class="dash-hero-art" aria-hidden="true">
-          <div class="dash-art-orbit orbit-one"></div><div class="dash-art-orbit orbit-two"></div>
-          <div class="dash-art-icon"><i class="fas fa-heart-pulse"></i></div>
-          <span class="dash-art-pulse pulse-one"></span><span class="dash-art-pulse pulse-two"></span>
+    <section id="page-dashboard" class="page active" aria-labelledby="dash-title">
+      <div class="dash-finder">
+        <svg viewBox="0 0 520 220" preserveAspectRatio="none" aria-hidden="true" class="dash-waves">
+          <defs>
+            <linearGradient id="wave-ink">
+              <stop stop-color="#4c9dff" stop-opacity="0"/>
+              <stop offset=".56" stop-color="#60aeff"/>
+              <stop offset="1" stop-color="#62f6e8"/>
+            </linearGradient>
+          </defs>
+          <g stroke="url(#wave-ink)" fill="none" id="dash-lines"></g>
+        </svg>
+        <div class="dash-finder-content">
+          <div class="dash-kicker"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i><span id="dash-mode">AI Search</span></div>
+          <h1 id="dash-title">Dashboard</h1>
+          <form id="dash-search" role="search">
+            <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+            <input id="dash-query" type="search" maxlength="500" required autocomplete="off" aria-label="Describe your search">
+            <button type="submit" aria-label="Search"><span>Search</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </form>
+          <div id="dash-shortcuts"></div>
         </div>
       </div>
-      <!-- Tiles are written by loadDashboard(): a recruiter and a professional
-           measure completely different things, so the same four boxes cannot
-           serve both. -->
-      <div class="metrics" id="dash-metrics"></div>
-      <div class="dash-section-head"><div><span class="dash-section-kicker">Start here</span><h2>Quick actions</h2><p>Jump into the work that matters next.</p></div></div>
-      <div class="dash-actions" id="dash-actions" aria-label="Quick actions"></div>
-      <div class="dash-section-head dash-jobs-head"><div><span class="dash-section-kicker">Opportunities</span><h2 id="rec-title">Recommended jobs</h2><p id="rec-sub">Live roles from the job board</p></div><button class="dash-view-all" id="dash-view-all" data-page="jobs">View all jobs <i class="fas fa-arrow-right" aria-hidden="true"></i></button></div>
-      <p class="table-scroll-hint">Scroll sideways to see pay and job actions.</p>
-      <div class="table-wrap dash-jobs-table">
-        <table class="table">
-          <thead><tr><th>Role</th><th>Type</th><th>Specialty</th><th>Pay</th><th class="th-actions"></th></tr></thead>
-          <tbody id="dashboard-jobs"></tbody>
-        </table>
+      <div id="dash-metrics" aria-label="Overview" role="group"></div>
+      <div class="dash-panels">
+        <section class="dash-panel" aria-labelledby="dash-roles">
+          <header><div><h2 id="dash-roles">Jobs</h2><p id="dash-org" hidden></p></div>
+            <button class="dash-link" id="dash-all" data-page="jobs">View all <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </header>
+          <div id="dashboard-jobs" aria-live="polite"></div>
+        </section>
+        <section class="dash-panel" aria-labelledby="dash-saved-title">
+          <header><h2 id="dash-saved-title" tabindex="-1">Saved</h2>
+            <button class="dash-link" id="dash-saved-all" aria-controls="dash-saved" aria-expanded="false" hidden>View all</button>
+          </header>
+          <div id="dash-saved" aria-live="polite"></div>
+        </section>
       </div>
     </section>
 

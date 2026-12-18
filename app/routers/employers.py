@@ -27,7 +27,7 @@ from ..models import (
     TeamInvite,
     User,
 )
-from ..models.enums import ApplicationStatus, NotificationType, UserRole
+from ..models.enums import ApplicationStatus, JobStatus, NotificationType, UserRole
 from ..schemas.common import Page
 from ..schemas.job import EmployerCreate, EmployerOut, EmployerUpdate
 from ..security import generate_opaque_token, sha256
@@ -68,7 +68,8 @@ def _guard_role_assignment(actor_role: str, target_role: str) -> None:
 @router.get("/me/dashboard")
 def my_employer_dashboard(user: CurrentUser, db: DbSession,
                           employer_id: str | None = None,
-                          summary_only: bool = False):
+                          summary_only: bool = False,
+                          active_preview: bool = False):
     """Everything the Employer Portal needs: org, KPIs, jobs, recent applicants."""
     if employer_id:
         emp = db.get(Employer, employer_id)
@@ -82,6 +83,25 @@ def my_employer_dashboard(user: CurrentUser, db: DbSession,
             emp = db.get(Employer, member.employer_id) if member else None
     if not emp:
         return {"employer": None, "kpis": {}, "jobs": [], "applicants": []}
+
+    if active_preview and not summary_only:
+        # The home screen needs four orders and the total from the same
+        # snapshot. Keep applicant data and job descriptions out of it.
+        rows = db.execute(
+            select(JobPosting.job_id, JobPosting.title, JobPosting.city,
+                   JobPosting.state_code, JobPosting.job_type, JobPosting.is_urgent,
+                   JobPosting.pay_rate_min, JobPosting.pay_rate_max, JobPosting.pay_unit,
+                   func.count().over().label("total"))
+            .where(JobPosting.employer_id == emp.employer_id,
+                   JobPosting.status == JobStatus.active)
+            .order_by(JobPosting.is_urgent.desc(), JobPosting.created_at.desc(),
+                      JobPosting.job_id)
+            .limit(4)
+        ).mappings().all()
+        return {"employer": {"employer_id": emp.employer_id, "org_name": emp.org_name},
+                "kpis": {"open": rows[0]["total"] if rows else 0},
+                "jobs": [{key: value for key, value in row.items() if key != "total"}
+                         for row in rows], "applicants": []}
 
     employer_data = {"employer_id": emp.employer_id, "org_name": emp.org_name,
                      "org_type": emp.org_type, "city": emp.city,

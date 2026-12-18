@@ -20,7 +20,7 @@
     // Bulk selection in the directory / AI results
     selected:new Set(),
     // Saved searches (standing sourcing criteria + their alerts)
-    searches:[],
+    searches:null,
     // Duplicates review + job orders (the recruiter's org/postings hub)
     dupes:[], employer:null, templates:[], credits:null,
     // Which optional integrations this deployment has on (GET /api/features).
@@ -408,7 +408,7 @@
     $$(".nav-item").forEach(n => n.classList.toggle("active", n.dataset.page === id));
     if (id === "dashboard") loadDashboard();
     if (id === "jobs") loadJobs();
-    if (id === "providers") { loadProviders(); loadSavedSearches(); }
+    if (id === "providers") loadProviders();
     if (id === "data") { loadData(); loadDataFacets(); }
     if (id === "ai") setTimeout(() => { const el = $("#ai-input"); if (el) el.focus(); }, 60);
     if (id === "jobai") setTimeout(() => { const el = $("#jai-input"); if (el) el.focus(); }, 60);
@@ -1210,113 +1210,148 @@
     </tr>`;
   }
 
-  // Keep dashboard numbers actionable and keyboard accessible.
-  function metricTile(value, label, to, icon){
-    const body = `<span class="metric-top"><i class="fas ${icon}" aria-hidden="true"></i><i class="fas fa-arrow-up-right-from-square metric-arrow" aria-hidden="true"></i></span>
-      <span class="metric-value">${esc(String(value))}</span><span class="metric-label">${esc(label)}</span>`;
-    return to ? `<button type="button" class="metric is-link" data-page="${to}" aria-label="${esc(label)}: ${esc(String(value))}. Open ${esc(label)}">${body}</button>`
-      : `<div class="metric">${body}</div>`;
+  // Each panel can finish independently. Discard late responses after navigation.
+  let dashboardRequest = 0;
+  function dashEmpty(icon, heading, detail, label, page){
+    return `<div class="dash-empty"><i class="fas fa-${icon}" aria-hidden="true"></i>
+      <strong>${esc(heading)}</strong><p>${esc(detail)}</p>
+      <button class="dash-link" data-page="${page}">${esc(label)} <i class="fas fa-arrow-right" aria-hidden="true"></i></button></div>`;
   }
-
-  function dashboardActions(recruiter){
-    const actions = recruiter ? [
-      ["providers", "fa-user-doctor", "Find providers", "Search the clinician directory"],
-      ["ai", "fa-wand-magic-sparkles", "AI search", "Describe the candidate you need"],
-      ["pools", "fa-layer-group", "Talent pools", "Review your shortlisted people"],
-    ] : [
-      ["jobs", "fa-magnifying-glass", "Explore jobs", "Find a role that fits your goals"],
-      ["profile", "fa-id-card", "Update profile", "Help employers find the right match"],
-      ["applications", "fa-list-check", "Track applications", "See where each application stands"],
-    ];
-    return actions.map(([page, icon, title, detail]) => `<button type="button" class="dash-action" data-page="${page}">
-      <span class="dash-action-icon"><i class="fas ${icon}" aria-hidden="true"></i></span>
-      <span class="dash-action-copy"><strong>${title}</strong><small>${detail}</small></span>
-      <i class="fas fa-arrow-right dash-action-arrow" aria-hidden="true"></i>
-    </button>`).join("");
+  function dashItem(icon, title, detail, action, tail = null){
+    return `<button class="dash-item" ${action}>
+      <span class="dash-symbol"><i class="fas fa-${icon}" aria-hidden="true"></i></span>
+      <span class="dash-copy"><strong>${esc(title)}</strong><small>${esc(detail)}</small></span>
+      ${tail ?? '<i class="fas fa-chevron-right" aria-hidden="true"></i>'}</button>`;
   }
-
-  async function loadDashboard(){
+  function dashJob(j, saved = false){
+    const id = esc(j.job_id);
+    const loc = [j.city, j.state_code].filter(Boolean).join(", ");
+    const type = JOB_TYPE_OPTIONS.find(([k]) => k === j.job_type)?.[1];
+    const status = j.status && j.status !== "active" ? j.status : "";
+    const rates = [...new Set([j.pay_rate_min, j.pay_rate_max].filter(n => Number(n) > 0).map(Number))];
+    const unit = {hourly:"/hr", weekly:"/wk", annual:"/yr"}[j.pay_unit] || "";
+    const pay = rates.length ? rates.map(n => "$" + n.toLocaleString("en-US")).join("–") + unit : "";
+    const detail = [loc, type, pay, status].filter(Boolean).join(" · ");
+    if (saved) return dashItem("bookmark", j.title, detail, `data-jobview="${id}"`);
+    const urgent = j.is_urgent ? '<span class="dash-urgent">Urgent</span>' : "";
+    const source = isRecruiter()
+      ? `<button class="dash-source" data-source="${id}" aria-label="Source candidates for ${esc(j.title)}">Source <i class="fas fa-arrow-right" aria-hidden="true"></i></button>`
+      : "";
+    const item = dashItem("briefcase", j.title, detail, `data-jobview="${id}"`, urgent || (source ? "" : null));
+    return `<div class="dash-row">${item}${source}</div>`;
+  }
+  function setDashSavedCount(count, expand = false){
+    const button = $("#dash-saved-all");
+    button.hidden = count <= 4;
+    button.dataset.count = String(count);
+    button.setAttribute("aria-expanded", String(expand));
+    button.textContent = expand ? "Show less" : `View all (${count})`;
+    $("#dash-saved").classList.toggle("is-expanded", expand);
+  }
+  function renderDashboardSearches(){
+    if (!isRecruiter() || S.activePage !== "dashboard") return;
+    const list = S.searches.filter(s => s.kind === "providers");
+    setDashSavedCount(list.length, $("#dash-saved-all").getAttribute("aria-expanded") === "true");
+    $("#dash-saved").innerHTML = list.length ? list.map(s => {
+      const count = s.new_matches > 0 ? `<span class="dash-growth">+${esc(s.new_matches)} new</span>` : null;
+      return dashItem("magnifying-glass", s.name, describeSearch(s.params || {}),
+        `data-dash-search="${esc(s.search_id)}"`, count);
+    }).join("") : dashEmpty("bookmark", "Save a provider search",
+      "Set filters in Providers and save your search to run it again here.", "Browse providers", "providers");
+  }
+  function loadDashboard(){
+    if (S.activePage !== "dashboard") return;
+    const seq = ++dashboardRequest;
     const rec = isRecruiter();
-    $("#dashboard-jobs").innerHTML = loadingRow(JOB_COLS, "Loading jobs...");
-    $("#dash-metrics").innerHTML = "";
-    $("#dash-actions").innerHTML = dashboardActions(rec);
-    $("#dash-title").textContent = S.profile && S.profile.first_name
-      ? `Welcome back, ${S.profile.first_name}`
-      : (rec ? "Your recruiting workspace" : "Your healthcare workspace");
-    const sourcingPromise = rec ? get("/api/analytics/sourcing?days=30").catch(() => null) : null;
-    const seekerCountsPromise = !rec && S.profile ? Promise.all([
-      get("/api/jobs?limit=1").then(r => (r.total || 0).toLocaleString()).catch(() => "—"),
-      get("/api/applications/mine").then(r => r.length).catch(() => "—"),
-      get("/api/applications/saved").then(r => r.length).catch(() => "—"),
-    ]) : null;
-
-    // The header and call to action belong to whoever is looking. A recruiter
-    // being told to "Find Jobs" is the wrong job entirely.
-    const cta = $("#dash-cta");
-    if (cta){
-      cta.innerHTML = rec ? '<i class="fas fa-user-doctor" aria-hidden="true"></i>Search providers<i class="fas fa-arrow-right" aria-hidden="true"></i>'
-                          : '<i class="fas fa-briefcase" aria-hidden="true"></i>Find jobs<i class="fas fa-arrow-right" aria-hidden="true"></i>';
-      cta.dataset.page = rec ? "providers" : "jobs";
-    }
-    const viewAll = $("#dash-view-all");
-    viewAll.dataset.page = rec ? "employer" : "jobs";
-    viewAll.innerHTML = rec ? 'View job orders <i class="fas fa-arrow-right" aria-hidden="true"></i>'
-      : 'View all jobs <i class="fas fa-arrow-right" aria-hidden="true"></i>';
-    const title = $("#rec-title");
-    if (title) title.textContent = rec ? "Live roles" : "Recommended Jobs";
-
-    let total = 0;
-    try {
-      // A professional sees roles ranked against their own profile; a
-      // recruiter just sees what is live on the board.
-      const jobs = await get(rec ? "/api/jobs?limit=4"
-                                 : "/api/jobs/recommended?limit=4");
-      const sub = $("#rec-sub");
-      if (sub) sub.textContent = rec
-        ? "Pick a role to source ranked candidates against it"
-        : ((jobs.items || []).some(j => j.fit_score > 0)
-            ? "Matched to your licence, specialty and location"
-            : "Complete your profile to get roles matched to you");
-      total = jobs.total || 0;
-      $("#dashboard-jobs").innerHTML = jobs.items.length ? jobs.items.map(jobRow).join("") : emptyRow(JOB_COLS, "No open roles yet",
-               "New roles appear here as they are posted.", "fa-briefcase");
-    } catch(e) { $("#dashboard-jobs").innerHTML = errorRow(JOB_COLS, "Could not load jobs"); }
-
-    $("#dash-sub").textContent = rec
-      ? "Find clinicians, manage your pipeline, and keep every placement moving."
-      : "Discover roles that fit your experience and keep your next move on track.";
-
-    if (rec) {
-      // Everything a recruiter is measured on comes back in one call.
-      $("#dash-metrics").innerHTML =
-        metricTile(total.toLocaleString(), "Open roles", "employer", "fa-briefcase")
-        + metricTile("—", "Contacts revealed", "credits", "fa-unlock")
-        + metricTile("—", "Shortlisted", "pools", "fa-layer-group")
-        + metricTile("—", "Conversations", "messages", "fa-comments");
+    const current = () => seq === dashboardRequest && S.activePage === "dashboard";
+    $("#dash-date").textContent = new Date().toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric"});
+    $("#dash-mode").textContent = rec ? "AI Search" : "Job AI";
+    $("#dash-title").textContent = rec ? "Who are you looking for?" : "What’s your next role?";
+    $("#dash-query").placeholder = rec ? "ICU nurses in Texas" : "Travel RN jobs in CA";
+    $("#dash-shortcuts").innerHTML = rec
+      ? '<button data-page="providers"><i class="fas fa-user-doctor" aria-hidden="true"></i>Browse Providers</button><button data-page="data"><i class="fas fa-database" aria-hidden="true"></i>Explore Data</button>'
+      : '<button data-page="jobs"><i class="fas fa-briefcase" aria-hidden="true"></i>Browse jobs</button><button data-page="profile"><i class="fas fa-id-card" aria-hidden="true"></i>Edit profile</button>';
+    $("#dash-roles").textContent = rec ? "Open job orders" : "Jobs for you";
+    $("#dash-org").hidden = true;
+    $("#dash-all").hidden = false;
+    $("#dash-all").dataset.page = rec ? "employer" : "jobs";
+    $("#dash-all").setAttribute("aria-label", rec ? "View all job orders" : "View all jobs");
+    $("#dash-saved-title").textContent = rec ? "Saved searches" : "Saved jobs";
+    setDashSavedCount(0);
+    $("#dashboard-jobs").innerHTML = loading("Loading jobs…");
+    $("#dash-saved").innerHTML = loading(rec ? "Loading searches…" : "Loading saved jobs…");
+    const metrics = rec ? [
+      ["Open job orders","briefcase","employer"], ["Contacts revealed","unlock","credits"],
+      ["Talent pools","layer-group","pools"], ["Conversations","comments","messages"],
+    ] : [
+      ["Open jobs","briefcase","jobs"], ["Applications","paper-plane","applications"],
+      ["Saved jobs","bookmark","saved"], ["Profile complete","user-check","profile"],
+    ];
+    const values = [];
+    $("#dash-metrics").hidden = false;
+    $("#dash-metrics").innerHTML = metrics.map(([label, icon, page]) =>
+      `<button class="dash-stat" data-page="${page}">
+        <span class="dash-symbol"><i class="fas fa-${icon}" aria-hidden="true"></i></span>
+        <span><b aria-label="Loading">…</b><small>${label}</small></span>
+        <i class="fas fa-chevron-right" aria-hidden="true"></i></button>`).join("");
+    const stat = (index, value, suffix = "") => {
+      values[index] = value;
+      // When a recruiter has no activity yet, lead with the setup actions.
+      $("#dash-metrics").hidden = rec && metrics.every((_, i) => values[i] === 0);
+      const el = $$("#dash-metrics b")[index];
+      el.textContent = value == null ? "—" : value.toLocaleString() + suffix;
+      if (value == null) el.setAttribute("aria-label", "Unavailable");
+      else el.removeAttribute("aria-label");
+    };
+    const read = async (path, render, failed) => {
       try {
-        const a = await sourcingPromise;
-        if (!a) return;
-        $("#dash-metrics").innerHTML =
-          metricTile(total.toLocaleString(), "Open roles", "employer", "fa-briefcase")
-          + metricTile(a.contacts.released_total, "Contacts revealed", "credits", "fa-unlock")
-          + metricTile(a.pools.shortlisted, "Shortlisted", "pools", "fa-layer-group")
-          + metricTile(a.messaging.threads, "Conversations", "messages", "fa-comments");
-      } catch(e) { /* the tiles keep their placeholders */ }
+        const data = await get(path);
+        if (current()) render(data);
+      } catch(e) { if (current()) failed(); }
+    };
+    const jobs = $("#dashboard-jobs");
+    const unavailable = () => {
+      jobs.innerHTML = dashEmpty("circle-exclamation", "Couldn’t load jobs", "Please try again.", "Retry", "dashboard");
+    };
+    if (rec){
+      if (S.searches) renderDashboardSearches();
+      else loadSavedSearches().then(checkSavedSearches);
+      const path = employerDashboardPath();
+      read(path + (path.includes("?") ? "&" : "?") + "active_preview=true", d => {
+        $("#dash-all").hidden = !d.employer;
+        stat(0, d.employer ? d.kpis.open : 0);
+        $("#dash-org").textContent = d.employer?.org_name || "";
+        $("#dash-org").hidden = !d.employer;
+        d.jobs.forEach(j => S.jobsById.set(j.job_id, j));
+        jobs.innerHTML = d.jobs.length ? d.jobs.map(j => dashJob(j)).join("")
+          : dashEmpty("briefcase", d.employer ? "No open job orders" : "Set up your organization",
+            d.employer ? "Post a job order to start sourcing candidates." : "Create your organization before posting your first job order.",
+            d.employer ? "Open job orders" : "Get started", "employer");
+      }, () => { stat(0, null); unavailable(); });
+      read("/api/analytics/sourcing?days=30&include_directory=false", a => {
+        stat(1, a.contacts.released_total);
+        stat(2, a.pools.pools);
+        stat(3, a.messaging.threads);
+      }, () => [1,2,3].forEach(i => stat(i, null)));
       return;
     }
-
-    const pct = `${(S.profile && S.profile.completion_score) || 0}%`;
-    const seekerTiles = (open, apps, saved) =>
-      metricTile(open, "Open roles", "jobs", "fa-briefcase")
-      + metricTile(apps, "Applications", "applications", "fa-paper-plane")
-      + metricTile(saved, "Saved jobs", "jobs", "fa-bookmark")
-      + metricTile(pct, "Profile complete", "profile", "fa-user-check");
-    $("#dash-metrics").innerHTML = seekerTiles("—", "—", "—");
-    if (!S.profile) return;
-    // /api/jobs/recommended reports total = the page it returned, so the real
-    // board count has to come from the unfiltered list.
-    const [open, apps, saved] = await seekerCountsPromise;
-    $("#dash-metrics").innerHTML = seekerTiles(open, apps, saved);
+    stat(3, S.profile?.completion_score, "%");
+    read("/api/jobs?limit=1", data => stat(0, data.total), () => stat(0, null));
+    read("/api/jobs/recommended?limit=4", data => {
+      $("#dash-roles").textContent = data.items.some(j => j.fit_score > 0) ? "Recommended jobs" : "Open jobs";
+      jobs.innerHTML = data.items.length ? data.items.map(j => dashJob(j)).join("")
+        : dashEmpty("briefcase", "No jobs available", "Set up a job alert to hear about new roles.", "Find jobs", "jobs");
+    }, unavailable);
+    read("/api/applications/mine", apps => stat(1, apps.length), () => stat(1, null));
+    read("/api/applications/saved", list => {
+      stat(2, list.length);
+      setDashSavedCount(list.length);
+      $("#dash-saved").innerHTML = list.length ? list.map(j => dashJob(j, true)).join("")
+        : dashEmpty("bookmark", "Keep track of jobs", "Save a job from its details to revisit it here.", "Find jobs", "jobs");
+    }, () => {
+      stat(2, null);
+      $("#dash-saved").innerHTML = dashEmpty("circle-exclamation", "Couldn’t load saved jobs", "Please try again.", "Retry", "dashboard");
+    });
   }
 
   async function loadJobs(){
@@ -3092,7 +3127,7 @@
     if (jmsg) jmsg.onclick = () => { $("#modal-root").innerHTML = ""; messageAboutJob(jobId); };
     const sv = $("#jd-save");
     if (sv) sv.onclick = async () => {
-      try { await post(`/api/jobs/${jobId}/save`, {}); toast("Saved to your list.", {title:"Job saved"}); }
+      try { await post(`/api/jobs/${jobId}/save`, {}); toast("Saved to your list.", {title:"Job saved"}); loadDashboard(); }
       catch(e) { toast(e.message || "Could not save.", {kind:"err"}); }
     };
     loadJobPayEstimate(jobId);
@@ -4272,13 +4307,36 @@
         mobileMenu?.focus();
       }
     });
-    // Dashboard controls are rewritten per role; delegate all their navigation.
-    const dashboard = $("#page-dashboard");
-    if (dashboard) dashboard.addEventListener("click", e => {
+    // The line illustration scales with the banner and never receives input.
+    $("#dash-lines").innerHTML = Array.from({length:34}, (_, i) =>
+      `<path opacity="${0.18 + i * 0.011}" d="M0 ${136 + 3*i} C170 ${190 - 6*i} 234 ${-145 + 13*i} 360 ${89 + 3*i} S486 ${82 - 3*i} 550 ${-30 + 2*i}"/>`
+    ).join("");
+    $("#dash-search").onsubmit = e => {
+      e.preventDefault();
+      const query = $("#dash-query");
+      const message = query.value.trim();
+      if (!message) return query.focus();
+      const rec = isRecruiter();
+      if (rec ? S.aiBusy : S.jaiBusy) return toast("Please wait for your current search to finish.");
+      query.value = "";
+      showPage(rec ? "ai" : "jobai");
+      if (rec) { aiNewSearch(); aiSearch(message); }
+      else { jobAiNew(); jobAiSearch(message); }
+    };
+    $("#dash-saved-all").onclick = e => {
+      const button = e.currentTarget;
+      setDashSavedCount(Number(button.dataset.count), button.getAttribute("aria-expanded") !== "true");
+    };
+    $("#page-dashboard").addEventListener("click", e => {
+      const saved = e.target.closest("[data-dash-search]");
+      if (saved) return applySavedSearch(saved.dataset.dashSearch);
       const target = e.target.closest("[data-page]");
-      if (target && dashboard.contains(target)) {
-        e.preventDefault();
+      if (target?.dataset.page === "saved"){
+        setDashSavedCount(Number($("#dash-saved-all").dataset.count), true);
+        $("#dash-saved-title").focus();
+      } else if (target){
         showPage(target.dataset.page);
+        window.scrollTo(0, 0);
       }
     });
     $("#logout-btn").onclick = async () => {
@@ -6387,6 +6445,7 @@
     return bits.filter(Boolean).join(" · ") || "all providers";
   }
   function renderSavedChips(){
+    if (S.searches) renderDashboardSearches();
     const box = $("#saved-chips"); if (!box) return;
     box.innerHTML = (S.searches || []).map(s => `
       <span class="saved-chip" data-search="${s.search_id}" title="${esc(describeSearch(s.params || {}))}">
@@ -6410,7 +6469,11 @@
       const d = await get("/api/saved-searches");
       S.searches = d.items || [];
       renderSavedChips();
-    } catch(e) { /* the directory still works without them */ }
+    } catch(e) {
+      if (S.activePage === "dashboard" && !S.searches && isRecruiter()){
+        $("#dash-saved").innerHTML = dashEmpty("circle-exclamation", "Couldn’t load saved searches", "Please try again.", "Retry", "dashboard");
+      }
+    }
   }
   function applySavedSearch(id){
     const s = (S.searches || []).find(x => x.search_id === id);
@@ -6422,7 +6485,8 @@
     });
     S.providerOffset = 0;
     syncProviderControls();
-    loadProviders();
+    if (S.activePage === "dashboard") { showPage("providers"); window.scrollTo(0, 0); }
+    else loadProviders();
     S.activeCounts = S.facetCategories;
     paintCounts();
     s.new_matches = 0;              // acknowledged by opening it
@@ -7470,6 +7534,7 @@
     let initial = requested && document.getElementById("page-" + requested)
       ? requested : (saved && document.getElementById("page-" + saved) ? saved : "dashboard");
     if (initial === "medhuntreplies" && !S.features.medhunt_backend) initial = "dashboard";
+    S.searches = null;
     showPage(initial);
     handlePurchaseReturn();
     refreshUnreadBadge();
@@ -7479,7 +7544,7 @@
       if (S.providerLastData) renderProviderPage(S.providerLastData);
       // Standing searches are re-counted on entry; anything that grew since
       // the last visit turns into a notification.
-      loadSavedSearches().then(checkSavedSearches);
+      if (S.activePage !== "dashboard") loadSavedSearches().then(checkSavedSearches);
     } else {
       // Professionals' job alerts fire the same way, on load.
       checkSavedSearches();
