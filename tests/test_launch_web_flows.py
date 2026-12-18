@@ -99,7 +99,9 @@ class LaunchWebFlowTests(unittest.TestCase):
             self.assertIn(f'<option value="{specialty}"', home)
         for image in ("recruiter.webp", "care-team.webp"):
             self.assertIn(f'/assets/{image}?v=', home)
-            self.assertEqual(self.client.get(f"/assets/{image}").status_code, 200)
+            asset = self.client.get(f"/assets/{image}")
+            self.assertEqual(asset.status_code, 200)
+            self.assertEqual(asset.headers["content-type"], "image/webp")
 
     def test_web_signup_login_and_local_redirect(self):
         page = self.client.get("/app/signup")

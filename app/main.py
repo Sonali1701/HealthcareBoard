@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import re
 from contextlib import asynccontextmanager
 from contextlib import suppress
@@ -513,6 +514,8 @@ def legacy_api_client():
                         media_type="application/javascript")
 
 
+# The slim production image lacks a system MIME entry for the homepage photos.
+mimetypes.add_type("image/webp", ".webp")
 app.mount("/assets", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="assets")
 app.mount("/static/uploads",
           StaticFiles(directory=str(PROJECT_ROOT / "uploads"), check_dir=False),
