@@ -414,6 +414,7 @@
     <header class="topbar">
       <div class="finder-caption"><button id="ai-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>AI Search</div>
       <div class="pd-caption"><button id="pd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Providers</div>
+      <div class="dd-caption"><button id="dd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Data</div>
       <div class="dash-caption">Dashboard</div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
@@ -630,39 +631,82 @@
     </section>
 
 
-    <section id="page-data" class="page">
-      <div class="section-head"><div><h1>Data</h1><p id="data-count">Recovered candidate and license records</p></div></div>
-      <div class="directory-searchbar">
-        <label class="directory-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Search records</span><input id="data-q" placeholder="Search name, specialty, credential, NPI, or city" aria-label="Search data"></label>
-        <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="data-zip" inputmode="numeric" maxlength="5" placeholder="ZIP code" aria-label="ZIP code"></label>
-        <button class="btn primary directory-search-action" type="button" id="data-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
-      </div>
-      <div class="directory-distance-bar" aria-label="Candidate data distance filter">
-        <div class="radius-control is-disabled" title="Distance from ZIP code">
-          <div class="radius-label"><span>Distance from ZIP code</span><strong><b id="data-radius-value">25</b> mi</strong></div>
-          <div class="radius-track"><span>5 mi</span><input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Data distance in miles"><span>250 mi</span></div>
+    <section id="page-data" class="page" aria-labelledby="dd-title">
+      <div class="pd-heading">
+        <div><h1 id="dd-title">Data</h1>
+          <p><i class="fas fa-database" aria-hidden="true"></i> Candidate profiles, licenses and extension records</p>
         </div>
-        <span class="directory-distance-hint" id="data-radius-hint">Enter a ZIP code above to enable distance filtering.</span>
+        <details id="dd-help">
+          <summary><i class="fas fa-circle-info" aria-hidden="true"></i>How access works</summary>
+          <div>
+            <strong>Names and contact details</strong>
+            <p>Initials protect candidate privacy. Reveal unlocks the full name and any contact details or files on record. A new reveal may use a credit.</p>
+            <strong>Find contact</strong>
+            <p>Search for contact details when they’re missing. Successful matches may use credits.</p>
+            <strong>Documents</strong>
+            <p>“On file” means a résumé is available. A source file is a separate document and doesn’t count as a résumé.</p>
+          </div>
+        </details>
       </div>
-      <div class="directory-layout">
-        <aside class="directory-filter-panel" aria-label="Candidate data filters">
-          <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="data-reset" type="button">Clear all</button></div>
-          <label class="directory-filter"><span>Category</span><select id="data-category" class="input" aria-label="Category"><option value="">Any category</option></select></label>
-          <label class="directory-filter"><span>Specialty</span><select id="data-specialty" class="input" aria-label="Specialty"><option value="">Any specialty</option></select></label>
-          <label class="directory-filter"><span>State</span><select id="data-state" class="input" aria-label="State"><option value="">Any state</option></select></label>
-          <label class="directory-filter"><span>Résumé</span><select id="data-resume" class="input" aria-label="Resume status"><option value="">Any résumé status</option><option value="with">Has résumé</option><option value="without">No résumé</option></select></label>
-          <label class="directory-filter"><span>Contact</span><select id="data-contact" class="input" aria-label="Contact status"><option value="">Any contact status</option><option value="with">Contact on file</option><option value="without">No contact on file</option></select></label>
-          <p class="directory-source-note">Profile and license details come from their source records. Distance search uses ZIP-based matches.</p>
-        </aside>
-        <div class="directory-results">
-          <div class="provider-results-toolbar"><div><strong>Candidate results</strong><span id="data-bulk-count" class="muted"></span></div><span class="muted">Select rows to run contact lookup in bulk</span></div>
-          <div class="saved-row directory-bulk-actions"><button class="btn small hidden" id="data-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button><button class="btn ghost small hidden" id="data-bulk-clear">Clear selection</button></div>
-          <div id="data-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite"></div>
-          <div class="table-wrap directory-table-wrap"><table class="table"><thead><tr>
-            <th><input id="data-select-all" type="checkbox" aria-label="Select all data records on this page"></th><th>Name</th><th>Credential / profession</th><th>Specialty</th><th>Category</th><th>Location</th><th>Source</th><th>Resume</th><th>Contact</th>
-          </tr></thead><tbody id="data-grid"></tbody></table></div>
-          <div id="data-pager" class="pager"></div>
+      <form id="dd-form" aria-label="Search candidate records" role="search" novalidate>
+        <div class="dd-fields">
+          <label class="dd-query">Search candidates
+            <span class="pd-input"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+              <input id="data-q" type="search" maxlength="120" autocomplete="off" placeholder="Name, credential, specialty, NPI or city"></span>
+          </label>
+          <button id="dd-toggle" type="button" aria-expanded="false" aria-controls="dd-filters"><i class="fas fa-sliders" aria-hidden="true"></i>Filters</button>
+          <div id="dd-filters">
+            <label class="dd-category">Category<select id="data-category"><option value="">Any category</option></select></label>
+            <label class="dd-specialty">Specialty<select id="data-specialty"><option value="">Any specialty</option></select></label>
+            <label class="dd-state">State<select id="data-state"><option value="">Any state</option></select></label>
+            <label class="dd-zip">ZIP code<span class="pd-input"><i class="fas fa-location-dot" aria-hidden="true"></i>
+              <input id="data-zip" inputmode="numeric" maxlength="5" placeholder="ZIP code" aria-describedby="dd-zip-error" autocomplete="off"></span></label>
+            <label class="dd-resume">Résumé<select id="data-resume"><option value="">Any résumé status</option><option value="with">Has résumé</option><option value="without">No résumé</option></select></label>
+            <label class="dd-contact">Contact<select id="data-contact"><option value="">Any contact status</option><option value="with">Contact on file</option><option value="without">No contact on file</option></select></label>
+          </div>
+          <button type="submit" id="data-search-action"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>Search</button>
         </div>
+        <div id="dd-distance" hidden>
+          <label for="data-radius">Distance from <span id="dd-zip-label"></span></label>
+          <input id="data-radius" type="range" min="5" max="250" step="5" value="25" disabled aria-label="Distance in miles">
+          <output for="data-radius"><b id="data-radius-value">25</b> mi</output>
+        </div>
+        <p id="dd-zip-error" role="alert" hidden>Enter all five ZIP code digits or clear the field.</p>
+        <div id="dd-facet-error" role="status" hidden>Some filter options couldn’t load. <button type="button" id="dd-facet-retry">Try again</button></div>
+        <div id="dd-active" hidden>
+          <div id="dd-chips" aria-label="Applied filters"></div>
+          <button id="data-reset" type="button">Clear all</button>
+        </div>
+      </form>
+
+      <div class="pd-results" id="dd-results">
+        <div class="pd-toolbar">
+          <div id="dd-source" role="group" aria-label="Record source">
+            <button type="button" data-source-type="" aria-pressed="true">All records</button>
+            <button type="button" data-source-type="profile" aria-pressed="false">Profiles</button>
+            <button type="button" data-source-type="license" aria-pressed="false">Licenses</button>
+            <button type="button" data-source-type="extension" aria-pressed="false">Extension</button>
+          </div>
+          <div class="pd-meta">
+            <span id="data-count" aria-live="polite"></span>
+            <span id="data-loading-status" role="status" class="hidden">Updating…</span>
+            <div class="pd-pager" id="dd-top-pager"></div>
+          </div>
+        </div>
+        <div id="dd-bulk" hidden>
+          <strong id="data-bulk-count"></strong>
+          <button id="data-bulk-find-contact" class="hidden" type="button">Find contacts</button>
+          <button id="data-bulk-clear" type="button">Clear selection</button>
+        </div>
+        <table class="pd-table dd-table" aria-label="Candidate records">
+          <thead><tr>
+            <th scope="col"><input id="data-select-all" type="checkbox" aria-label="Select all data records on this page" disabled></th>
+            <th scope="col">Candidate</th><th scope="col">Specialty</th><th scope="col">Location</th>
+            <th scope="col">Source</th><th scope="col">Résumé</th><th scope="col">Contact</th>
+          </tr></thead>
+          <tbody id="data-grid"></tbody>
+        </table>
+        <div class="pd-pager" id="data-pager"></div>
       </div>
     </section>
 
