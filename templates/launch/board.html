@@ -415,6 +415,7 @@
       <div class="finder-caption"><button id="ai-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>AI Search</div>
       <div class="pd-caption"><button id="pd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Providers</div>
       <div class="dd-caption"><button id="dd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Data</div>
+      <div class="tp-caption"><button id="tp-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i><button type="button" id="tp-index">Talent Pools</button></div>
       <div class="dash-caption">Dashboard</div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
@@ -869,11 +870,13 @@
       <div id="applicants-body"></div>
     </section>
 
-    <section id="page-pools" class="page">
-      <div class="section-head">
-        <div><h1>Talent Pools</h1><p id="pools-sub">Shortlist candidates, track them through your pipeline, and export for outreach.</p></div>
-        <button class="btn primary" id="pool-new"><i class="fas fa-plus"></i>New pool</button>
-      </div>
+    <section id="page-pools" class="page" aria-labelledby="tp-title">
+      <header class="tp-heading" id="tp-head">
+        <div><h1 id="tp-title">Talent Pools</h1>
+          <p id="pools-sub">Organize shortlists and track candidate progress.</p>
+        </div>
+        <button class="tp-btn tp-primary" id="pool-new" type="button"><i class="fas fa-plus" aria-hidden="true"></i>New pool</button>
+      </header>
       <div id="pools-body"></div>
     </section>
     <section id="page-notifications" class="page"><div class="section-head"><div><h1>Notifications</h1><p>Account activity</p></div></div><div id="notifications-list" class="list"></div></section>

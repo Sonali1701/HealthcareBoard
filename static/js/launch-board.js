@@ -4694,7 +4694,8 @@
     const ajs = $("#admin-job-status");
     if (ajs) ajs.onchange = () => { ADMIN.jOffset = 0; loadAdminJobs(); };
     const poolNew = $("#pool-new");
-    if (poolNew) poolNew.onclick = createPool;
+    if (poolNew) poolNew.onclick = () => createPool();
+    setupPoolNavigation();
     const matchBack = $("#match-back");
     if (matchBack) matchBack.onclick = () => showPage("jobs");
     const applicantsBack = $("#applicants-back");
@@ -7492,94 +7493,315 @@
   }
 
   // --- Talent pools --------------------------------------------------------
-  function poolCard(p){
-    const stages = Object.entries(p.stages || {})
-      .map(([s,n]) => `<span class="pool-stage-chip">${esc(s)} ${esc(n)}</span>`).join("");
-    return `<div class="pool-card" data-pool="${p.pool_id}">
-      <button class="pool-del" data-pool-del="${p.pool_id}" title="Delete pool"><i class="fas fa-trash"></i></button>
-      <h3>${esc(p.name)}</h3>
-      ${p.job_title ? `<div class="pool-job"><i class="fas fa-clipboard-list"></i>${esc(p.job_title)}</div>` : ""}
-      <p class="pool-desc">${esc(p.description || "No description")}</p>
-      <div class="pool-count">${esc(p.member_count)}<small>candidate${p.member_count === 1 ? "" : "s"}</small></div>
-      <div class="pool-stages">${stages || `<span class="pool-stage-chip">empty</span>`}</div>
-    </div>`;
+  const poolView = {query:"", visibility:"", sort:"recent"};
+  function poolVisibility(p){
+    const team = p.visibility === "team";
+    return `<span class="tp-access"><i class="fas fa-${team ? "users" : "lock"}" aria-hidden="true"></i>${team ? "Team" : "Private"}</span>`;
   }
-
+  function poolEmpty(icon, title, hint, action="", label=""){
+    return `<div class="tp-empty"><i class="fas fa-${icon}" aria-hidden="true"></i>
+      <strong>${esc(title)}</strong><p>${esc(hint)}</p>
+      ${action ? `<button type="button" class="tp-btn" id="${action}">${esc(label)}</button>` : ""}</div>`;
+  }
+  function poolCard(p){
+    const id = esc(p.pool_id), total = p.member_count;
+    const stages = ATS_STAGES.map(s => ({name:dashStages[s][0], color:dashStages[s][1], n:p.stages?.[s] || 0}));
+    const title = stages.map(s => s.name + " " + s.n).join(", ");
+    const color = [...p.pool_id].reduce((n,c) => n + c.charCodeAt(0),0) % 5;
+    return `<article class="tp-card">
+      <div class="tp-card-head">
+        <span class="tp-folder tp-color-${color}"><i class="fas fa-folder" aria-hidden="true"></i></span>
+        ${poolVisibility(p)}
+        <details class="tp-menu"><summary aria-label="Manage ${esc(p.name)}"><i class="fas fa-ellipsis"></i></summary>
+          <div><button type="button" data-pool-edit="${id}"><i class="fas fa-pen"></i>Edit pool</button>
+          <button type="button" data-pool-del="${id}"><i class="far fa-trash-can"></i>Delete pool</button></div>
+        </details>
+      </div>
+      <h2><button type="button" data-pool="${id}">${esc(p.name)}</button></h2>
+      <div class="tp-info">
+        ${p.job_title ? `<div class="tp-job"><i class="fas fa-briefcase" aria-hidden="true"></i>${esc(p.job_title)}</div>` : ""}
+        ${p.description ? `<p>${esc(p.description)}</p>` : ""}
+      </div>
+      <div class="tp-total"><span><b>${total.toLocaleString()}</b> candidate${total === 1 ? "" : "s"}</span><i class="fas fa-arrow-right" aria-hidden="true"></i></div>
+      <div class="tp-strip" title="${title}" aria-hidden="true">${stages.filter(s=>s.n).map(s =>
+        `<span style="background:${s.color};flex:${Number(s.n)}"></span>`).join("")}</div>
+      <div class="tp-key">${total ? stages.map(s => `<span><i style="background:${s.color}"></i>${s.name} <b>${s.n}</b></span>`).join("") :
+        '<p>Open this pool to add candidates.</p>'}</div>
+    </article>`;
+  }
+  function renderPoolCards(){
+    const q = clean(poolView.query).toLowerCase();
+    const pools = S.pools.filter(p => (!poolView.visibility || p.visibility === poolView.visibility) &&
+      [p.name,p.description,p.job_title].some(v => clean(v).toLowerCase().includes(q)));
+    if (poolView.sort === "size") pools.sort((a,b) => b.member_count - a.member_count);
+    if (poolView.sort === "name") pools.sort((a,b) => a.name.localeCompare(b.name));
+    $$("#tp-visibility button").forEach(b => b.setAttribute("aria-pressed",String(b.dataset.scope === poolView.visibility)));
+    $("#tp-grid").innerHTML = pools.length ? pools.map(poolCard).join("") :
+      poolEmpty("magnifying-glass","No matching pools","Try another pool name, job or visibility.","tp-reset","Clear filters");
+    $("#tp-match-count").textContent = pools.length + (pools.length === 1 ? " pool" : " pools");
+    const reset = $("#tp-reset");
+    if (reset) reset.onclick = () => {
+      poolView.query = poolView.visibility = "";
+      $("#tp-search").value = "";
+      renderPoolCards();
+      $("#tp-search").focus();
+    };
+  }
+  function poolMode(detail){
+    $("#tp-head").hidden = detail;
+    $("#page-pools").setAttribute("aria-labelledby", detail ? "tp-detail-title" : "tp-title");
+    $("#page-pools").classList.toggle("tp-detail", detail);
+  }
+  function setupPoolNavigation(){
+    $("#tp-home").onclick = () => showPage("dashboard");
+    $("#tp-index").onclick = loadPools;
+    document.addEventListener("click", e => {
+      $$(".tp-menu[open]").forEach(m => { if (!m.contains(e.target)) m.open = false; });
+    });
+    $("#page-pools").onkeydown = e => {
+      if (e.key !== "Escape") return;
+      const menu = e.target.closest(".tp-menu");
+      if (menu) { menu.open = false; menu.querySelector("summary").focus(); }
+    };
+  }
   async function loadPools(){
     const box = $("#pools-body");
-    if (!box) return;
     S.activePool = null;
     const seq = ++S.poolsReq;
-    box.innerHTML = loading("Loading talent pools...");
+    poolMode(false);
+    $("#pools-sub").removeAttribute("title");
+    box.innerHTML = loading("Loading talent pools…");
+    $("#pools-sub").textContent = "Organize shortlists and track candidate progress.";
     try {
       const d = await get("/api/pools");
-      if (seq !== S.poolsReq) return;   // a newer load already rendered
+      if (seq !== S.poolsReq) return;
       S.pools = d.items || [];
-      $("#pools-sub").textContent = S.pools.length
-        ? `${S.pools.length} pool${S.pools.length === 1 ? "" : "s"} · ${S.pools.reduce((n,p) => n + p.member_count, 0)} candidates shortlisted`
-        : "Shortlist candidates, track them through your pipeline, and export for outreach.";
-      box.innerHTML = S.pools.length
-        ? `<div class="pool-grid">${S.pools.map(poolCard).join("")}</div>`
-        : `<div class="msg-empty"><i class="fas fa-layer-group"></i><h3>No talent pools yet</h3>
-           <p>Create a pool, then save candidates to it from the Providers directory.</p></div>`;
-      $$("#pools-body .pool-card").forEach(c => c.onclick = e => {
-        if (e.target.closest("[data-pool-del]")) return;
-        openPool(c.dataset.pool);
-      });
-      $$("#pools-body [data-pool-del]").forEach(b => b.onclick = async e => {
-        e.stopPropagation();
-        const pool = S.pools.find(p => p.pool_id === b.dataset.poolDel);
-        if (!await confirmDialog({
-          title: `Delete ${pool ? pool.name : "this pool"}`,
-          body: "The list and its notes are deleted. The candidates "
-              + "themselves stay in the directory.",
-          confirm: "Delete pool", danger: true})) return;
-        try { await del(`/api/pools/${b.dataset.poolDel}`); loadPools(); }
-        catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
-      });
-    } catch(e) { if (seq === S.poolsReq) box.innerHTML = errorState("Could not load talent pools"); }
-  }
-
-  function poolMemberRow(m){
-    const loc = providerLocation(m);
-    return `<tr data-row="${m.profile_id}">
-      <td>
-        <div class="cell-user">
-          <span class="avatar">${esc(m.initials || "?")}</span>
-          <div class="cell-id">
-            <div class="cell-name">${esc(displayName(m))}</div>
-            <div class="cell-sub">${esc(providerSubtitle(m))}</div>
-          </div>
+      if (!S.pools.length){
+        box.innerHTML = poolEmpty("folder-open","Create your first talent pool",
+          "Group candidates by role or location, then track their progress together.","tp-start","Create pool");
+        $("#tp-start").onclick = () => createPool();
+        return;
+      }
+      const entries = S.pools.reduce((n,p) => n + p.member_count, 0);
+      $("#pools-sub").textContent = `${S.pools.length} pool${S.pools.length===1?"":"s"} · ${entries.toLocaleString()} pool ${entries===1?"entry":"entries"}`;
+      $("#pools-sub").title = "A candidate in two pools counts as two entries.";
+      box.innerHTML = `<div class="tp-controls">
+        <div class="tp-switch" id="tp-visibility" role="group" aria-label="Pool visibility">
+          <button type="button" data-scope="">All pools</button><button type="button" data-scope="private">Private</button>
+          <button type="button" data-scope="team">Team</button>
         </div>
-      </td>
-      <td><span class="badge accent">${esc(short(m.profession_type || "Pro", 24))}</span></td>
-      <td>${loc ? esc(loc) : `<span class="cell-none">—</span>`}</td>
-      <td>
-        <select class="stage-select" data-stage-for="${m.profile_id}">
-          ${ATS_STAGES.map(s => `<option value="${s}"${m.stage === s ? " selected" : ""}>${s[0].toUpperCase()+s.slice(1)}</option>`).join("")}
-        </select>
-      </td>
-      <td>
-        <span class="pool-note">${esc(m.note || "—")}</span>
-        <button class="pool-note-edit" data-note-for="${m.profile_id}" title="Edit note"><i class="fas fa-pen"></i></button>
-      </td>
-      <td class="td-actions">
-        <button class="btn small" data-resume="${m.profile_id}" title="View resume"><i class="fas fa-file-lines"></i></button>
-        <button class="btn small" data-message="${m.profile_id}" title="Message this candidate"><i class="fas fa-comment-dots"></i></button>
-        <button class="btn small" data-submit="${m.profile_id}" title="Submit to a client"><i class="fas fa-share-from-square"></i></button>
-        <button class="btn small" data-pool-remove="${m.profile_id}" title="Remove from pool"><i class="fas fa-xmark"></i></button>
-      </td>
-    </tr>`;
+        <label class="tp-search"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+          <input type="search" id="tp-search" autocomplete="off" aria-label="Search pools and jobs" placeholder="Search pools or jobs" value="${esc(poolView.query)}"></label>
+        <select id="tp-sort" aria-label="Sort pools"><option value="recent">Recently updated</option><option value="size">Most candidates</option><option value="name">Name A–Z</option></select>
+        <span class="sr-only" id="tp-match-count" aria-live="polite"></span>
+      </div><div id="tp-grid"></div>`;
+      $("#tp-sort").value = poolView.sort;
+      $("#tp-sort").onchange = e => { poolView.sort = e.target.value; renderPoolCards(); };
+      $("#tp-search").oninput = e => { poolView.query = e.target.value; renderPoolCards(); };
+      $("#tp-visibility").onclick = e => {
+        const b = e.target.closest("button");
+        if (b) { poolView.visibility = b.dataset.scope; renderPoolCards(); }
+      };
+      $("#tp-grid").onclick = async e => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.pool) return openPool(b.dataset.pool);
+        const pool = S.pools.find(p => p.pool_id === (b.dataset.poolEdit || b.dataset.poolDel));
+        if (!pool) return;
+        b.closest("details").open = false;
+        if (b.dataset.poolEdit) return createPool(pool);
+        if (!await confirmDialog({title:"Delete " + pool.name + "?",
+          body:"This deletes the pool and all its notes for everyone with access. Candidate profiles stay in the directory.",
+          confirm:"Delete pool",danger:true})) return;
+        try {
+          await del(`/api/pools/${pool.pool_id}`);
+          for (const [id,ids] of S.poolMembership) S.poolMembership.set(id,ids.filter(i => i !== pool.pool_id));
+          paintPoolButtons();
+          if (seq === S.poolsReq) loadPools();
+        } catch(err) { toast(err.message || "Could not delete pool.", {kind:"err"}); }
+      };
+      renderPoolCards();
+    } catch(e) {
+      if (seq !== S.poolsReq) return;
+      box.innerHTML = poolEmpty("circle-exclamation","Couldn’t load talent pools","Check your connection and try again.","tp-retry","Try again");
+      $("#tp-retry").onclick = loadPools;
+    }
   }
 
-  async function emailPool(poolId){
+  function poolName(m){
+    const full = m.is_released ? [m.first_name,m.last_name].filter(Boolean).join(" ") : "";
+    return full || m.masked_name || m.initials || "Name unavailable";
+  }
+  function poolIdentity(m){
+    const name = poolName(m);
+    const role = [m.profession_type, providerSubtitle(m)].filter(Boolean).join(" · ");
+    return `<span class="tp-person">
+      <span class="tp-avatar" aria-hidden="true">${esc(m.initials || "?")}</span>
+      <span><strong>${esc(name)}${m.is_released ? "" : ' <i class="fas fa-lock" aria-label="Name masked"></i>'}</strong>
+        <small>${esc(role)}</small></span>
+    </span>`;
+  }
+  function poolMemberRow(m){
+    const id = esc(m.profile_id), name = esc(poolName(m));
+    return `<tr data-row="${id}">
+      <td>${poolIdentity(m)}</td>
+      <td><span class="tp-location"><i class="fas fa-location-dot" aria-hidden="true"></i>${esc(providerLocation(m) || "Not listed")}</span></td>
+      <td><select class="tp-stage" data-stage-for="${id}" data-current="${esc(m.stage)}" aria-label="Stage for ${name}">
+        ${ATS_STAGES.map(s => `<option value="${s}"${m.stage === s ? " selected" : ""}>${dashStages[s][0]}</option>`).join("")}
+      </select></td>
+      <td><button class="tp-note" data-note-for="${id}" aria-label="Edit note for ${name}" title="${esc(m.note || "Add note")}">
+        <i class="fas fa-pen" aria-hidden="true"></i><span>${esc(m.note || "Add note")}</span></button></td>
+      <td><div class="tp-row-actions">
+        <button data-resume="${id}" aria-label="View résumé for ${name}" title="View résumé"><i class="far fa-file-lines"></i></button>
+        <button data-message="${id}" aria-label="Message ${name}" title="Message candidate"><i class="far fa-comment-dots"></i></button>
+        <button data-submit="${id}" aria-label="Submit ${name} to client" title="Submit to a client"><i class="fas fa-share-from-square"></i></button>
+        <button data-pool-remove="${id}" aria-label="Remove ${name} from pool" title="Remove from pool"><i class="fas fa-xmark"></i></button>
+      </div></td></tr>`;
+  }
+  async function openPool(poolId, stage="", query="", page=0){
+    const seq = ++S.poolsReq, box = $("#pools-body");
+    const current = () => S.activePage === "pools" && seq === S.poolsReq && S.activePool === poolId;
+    S.activePool = poolId;
+    S.poolStage = stage;
+    poolMode(true);
+    box.innerHTML = `<button id="pool-back" class="tp-back"><i class="fas fa-arrow-left"></i> All pools</button>
+      <div id="tp-detail">${loading("Loading candidates…")}</div>`;
+    $("#pool-back").onclick = loadPools;
+    const detail = $("#tp-detail");
+    try {
+      const d = await get(`/api/pools/${poolId}/members`);
+      if (!current()) return;
+      const p = d.pool, members = d.items || [];
+      const listed = S.pools.find(x => x.pool_id === poolId);
+      const job = p.job_title || listed?.job_title;
+      if (listed) Object.assign(listed,p,{job_title:job});
+      const counts = p.stages || {};
+      detail.innerHTML = `<div class="tp-heading">
+        <div><h1 id="tp-detail-title">${esc(p.name)}</h1>
+          <div class="tp-about">${poolVisibility(p)}${job ? `<span><i class="fas fa-briefcase"></i> ${esc(job)}</span>` : ""}</div>
+          ${p.description ? `<p>${esc(p.description)}</p>` : ""}</div>
+        <div class="tp-actions">
+          <button class="tp-btn" id="pool-export" title="Export the entire pool" ${members.length?"":"disabled"}><i class="fas fa-download"></i>Export CSV</button>
+          <button class="tp-btn" id="pool-email" ${members.length?"":"disabled"}><i class="far fa-envelope"></i>Email pool</button>
+          <button class="tp-btn tp-primary" id="tp-add"><i class="fas fa-plus"></i>Add candidates</button>
+        </div></div>
+        <div class="tp-board">
+          <div class="tp-stages" role="group" aria-label="Filter by recruitment stage">
+            <button data-pstage="">All <b>${members.length}</b></button>
+            ${ATS_STAGES.map(s => `<button data-pstage="${s}"><i style="background:${dashStages[s][1]}"></i>${dashStages[s][0]} <b>${counts[s] || 0}</b></button>`).join("")}
+          </div>
+          <div class="tp-tools">
+            <label class="tp-search"><i class="fas fa-magnifying-glass"></i><input id="tp-query" type="search" aria-label="Search this pool" placeholder="Search names, roles or locations" value="${esc(query)}"></label>
+            <span id="tp-count" aria-live="polite"></span>
+            <div id="tp-nav"></div>
+          </div>
+          <table class="tp-table" aria-label="Pool candidates">
+            <thead><tr><th>Candidate</th><th>Location</th><th>Stage</th><th>Note</th><th>Actions</th></tr></thead>
+            <tbody id="tp-rows"></tbody>
+          </table>
+        </div>`;
+      const rows = $("#tp-rows"), nav = $("#tp-nav");
+      function render(){
+        const q = clean(query).toLowerCase();
+        const matches = members.filter(m => (!S.poolStage || m.stage === S.poolStage) &&
+          (!q || [poolName(m),m.profession_type,providerSubtitle(m),providerLocation(m)].some(v => clean(v).toLowerCase().includes(q))));
+        const size = 20, n = matches.length;
+        page = Math.max(0,Math.min(page, Math.ceil(n/size)-1));
+        $$("#tp-detail [data-pstage]").forEach(b => b.setAttribute("aria-pressed",String(S.poolStage === b.dataset.pstage)));
+        $("#tp-count").textContent = (n > size ? `${page*size+1}–${Math.min(n,(page+1)*size)} of ` : "") +
+          n.toLocaleString() + (n === 1 ? " candidate" : " candidates");
+        nav.hidden = n <= size;
+        nav.innerHTML = n <= size ? "" : `<button aria-label="Previous page" ${!page?"disabled":""}><i class="fas fa-chevron-left"></i></button>
+          <button aria-label="Next page" ${(page+1)*size>=n?"disabled":""}><i class="fas fa-chevron-right"></i></button>`;
+        nav.querySelectorAll("button").forEach((b,i) => b.onclick = () => {page += i ? 1 : -1; render();});
+        if (n) rows.innerHTML = matches.slice(page*size,(page+1)*size).map(poolMemberRow).join("");
+        else if (!members.length) rows.innerHTML = stateRow(5,poolEmpty("user-plus","No candidates yet","Use Add candidates to start this shortlist."));
+        else {
+          rows.innerHTML = stateRow(5,poolEmpty("magnifying-glass",q ? "No matching candidates" : "No candidates at this stage",
+            "Show the entire pool to see all candidates.","tp-all","Show all candidates"));
+          $("#tp-all").onclick = () => { S.poolStage = query = $("#tp-query").value = ""; render(); };
+        }
+      }
+      $("#tp-query").oninput = e => { query = e.target.value; page = 0; render(); };
+      $$("#tp-detail [data-pstage]").forEach(b => b.onclick = () => { S.poolStage = b.dataset.pstage; page = 0; render(); });
+      $("#pool-export").onclick = () => exportPool(poolId);
+      $("#pool-email").onclick = () => emailPool(poolId,S.poolStage);
+      $("#tp-add").onclick = () => pickPoolCandidates(p,members,seq);
+      // Repaint only after the server accepts the edit. Keep filters, page and scroll position.
+      const saving = new Set();
+      function refreshMembers(){
+        if (!current()) return;
+        const totals = {};
+        for (const m of members) totals[m.stage] = (totals[m.stage] || 0) + 1;
+        if (listed) Object.assign(listed,{member_count:members.length,stages:totals});
+        $$("#tp-detail [data-pstage]").forEach(b => {
+          b.querySelector("b").textContent = b.dataset.pstage ? totals[b.dataset.pstage] || 0 : members.length;
+        });
+        $("#pool-export").disabled = $("#pool-email").disabled = !members.length;
+        render();
+      }
+      rows.onchange = async e => {
+        const sel = e.target.closest("[data-stage-for]");
+        if (!sel) return;
+        const member = members.find(m => m.profile_id === sel.dataset.stageFor);
+        if (!member || saving.has(member.profile_id)) { sel.value = sel.dataset.current; return; }
+        saving.add(member.profile_id);
+        sel.disabled = true;
+        try {
+          const saved = await patch(`/api/pools/${poolId}/members/${sel.dataset.stageFor}`,{stage:sel.value});
+          member.stage = saved.stage;
+          refreshMembers();
+        } catch(err) {
+          sel.value = sel.dataset.current;
+          sel.disabled = false;
+          toast(err.message || "Stage update failed.",{kind:"err"});
+        } finally { saving.delete(member.profile_id); }
+      };
+      rows.onclick = async e => {
+        const b = e.target.closest("[data-note-for],[data-pool-remove]");
+        if (!b) return;
+        const m = members.find(x => x.profile_id === (b.dataset.noteFor || b.dataset.poolRemove));
+        if (!m || saving.has(m.profile_id)) return;
+        const url = `/api/pools/${poolId}/members/${m.profile_id}`;
+        try {
+          if (b.dataset.noteFor) {
+            const v = await formDialog({title:"Note for " + poolName(m),submit:"Save note",
+              intro:p.visibility === "team" ? "Your team can read notes in this pool." : "This note stays with this pool.",
+              fields:[{name:"note",label:"Candidate note",type:"textarea",wide:true,value:m.note || ""}]});
+            if (!v || !current()) return;
+            saving.add(m.profile_id);
+            const saved = await patch(url,{note:v.note});
+            m.note = saved.note;
+          } else {
+            if (!await confirmDialog({title:"Remove " + poolName(m) + "?",body:"This removes the candidate and their note from this pool only.",
+              confirm:"Remove",danger:true}) || !current()) return;
+            saving.add(m.profile_id);
+            await del(url);
+            members.splice(members.indexOf(m),1);
+            S.poolMembership.set(m.profile_id,(S.poolMembership.get(m.profile_id) || []).filter(id => id !== poolId));
+            paintPoolButtons();
+          }
+          refreshMembers();
+        } catch(err) { toast(err.message || "Could not update this candidate.",{kind:"err"}); }
+        finally { saving.delete(m.profile_id); }
+      };
+      render();
+    } catch(e) {
+      if (!current()) return;
+      detail.innerHTML = poolEmpty("circle-exclamation","Couldn’t open this pool","Try again or go back to all pools.","tp-retry","Try again");
+      $("#tp-retry").onclick = () => openPool(poolId,stage,query,page);
+    }
+  }
+
+  async function emailPool(poolId,stage=""){
     const v = await formDialog({
       title: "Email this pool",
-      intro: "Send one message to every candidate in this pool whose contact you've "
-           + "revealed. Replies come to your inbox; candidates you haven't revealed are skipped.",
-      submit: "Send to pool",
-      fields: [
-        {name:"subject", label:"Subject", required:true,
+      intro:"Only candidates with a revealed email address will receive this message. Search text does not limit recipients.",
+      submit:"Send email",
+      fields:[
+        {name:"stage",label:"Recipients",type:"select",wide:true,value:stage,
+         options:[["","Entire pool"], ...ATS_STAGES.map(s => [s,dashStages[s][0] + " stage only"])]},
+        {name:"subject",label:"Subject",required:true,max:200,wide:true,
          placeholder:"A role that fits your background"},
         {name:"body", label:"Message", type:"textarea", required:true, wide:true,
          placeholder:"Hi — I'm reaching out about an opportunity that matches your experience…"},
@@ -7587,76 +7809,13 @@
     });
     if (!v) return;
     try {
-      const r = await post(`/api/pools/${poolId}/email`, {subject: v.subject, body: v.body});
+      const r = await post(`/api/pools/${poolId}/email`, {subject:v.subject, body:v.body, stage:v.stage || null});
       const parts = [`${r.sent} sent`];
       if (r.skipped_not_revealed) parts.push(`${r.skipped_not_revealed} skipped — reveal contact first`);
       if (r.skipped_no_email) parts.push(`${r.skipped_no_email} skipped — no email`);
       toast(parts.join(" · "), {title:"Pool emailed", ms:6500});
     } catch(e){ toast(e.message || "Could not email the pool.", {kind:"err"}); }
   }
-  async function openPool(poolId, stage=""){
-    const seq = ++S.poolsReq;
-    S.activePool = poolId; S.poolStage = stage;
-    const box = $("#pools-body");
-    box.innerHTML = loading("Loading pool...");
-    try {
-      const d = await get(`/api/pools/${poolId}/members${stage ? `?stage=${stage}` : ""}`);
-      if (seq !== S.poolsReq) return;
-      const p = d.pool;
-      const listed = (S.pools || []).find(x => x.pool_id === poolId);
-      const poolJob = p.job_title || (listed && listed.job_title) || null;
-      const counts = p.stages || {};
-      const tabs = [["", `All ${p.member_count}`]].concat(
-        ATS_STAGES.map(s => [s, `${s[0].toUpperCase()+s.slice(1)} ${counts[s] || 0}`]));
-      box.innerHTML = `
-        <div class="pool-detail-head">
-          <button class="btn ghost" id="pool-back"><i class="fas fa-arrow-left"></i>All pools</button>
-          <div><h2>${esc(p.name)}</h2>${poolJob ? `<div class="pool-detail-job"><i class="fas fa-clipboard-list"></i>Sourcing for ${esc(poolJob)}</div>` : ""}</div>
-          <div class="spacer"></div>
-          <a class="btn" id="pool-export" href="#"><i class="fas fa-file-csv"></i>Export CSV</a>
-          <button class="btn primary" id="pool-email"><i class="fas fa-envelope"></i>Email pool</button>
-        </div>
-        <div class="pool-stage-tabs">
-          ${tabs.map(([v,label]) => `<button class="pool-stage-tab${S.poolStage === v ? " active" : ""}" data-pstage="${v}">${esc(label)}</button>`).join("")}
-        </div>
-        <div class="table-wrap"><table class="table">
-          <thead><tr><th>Candidate</th><th>License</th><th>Location</th><th>Stage</th><th>Note</th><th></th></tr></thead>
-          <tbody>${(d.items || []).map(poolMemberRow).join("")
-            || `<tr class="row-state"><td colspan="6">${loading(stage ? "No candidates at this stage." : "No candidates in this pool yet — add them from the Providers directory.")}</td></tr>`}</tbody>
-        </table></div>`;
-      $("#pool-back").onclick = loadPools;
-      $("#pool-export").onclick = e => { e.preventDefault(); exportPool(poolId); };
-      $("#pool-email").onclick = () => emailPool(poolId);
-      $$("#pools-body [data-pstage]").forEach(b => b.onclick = () => openPool(poolId, b.dataset.pstage));
-      $$("#pools-body [data-stage-for]").forEach(sel => sel.onchange = async () => {
-        try { await patch(`/api/pools/${poolId}/members/${sel.dataset.stageFor}`, {stage: sel.value}); openPool(poolId, S.poolStage); }
-        catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
-      });
-      $$("#pools-body [data-note-for]").forEach(b => b.onclick = async () => {
-        const row = (d.items || []).find(x => x.profile_id === b.dataset.noteFor);
-        const v = await formDialog({
-          title: "Note about this candidate",
-          submit: "Save note",
-          fields: [{name:"note", label:"Note", type:"textarea", wide:true,
-                    value:(row && row.note) || ""}],
-        });
-        if (!v) return;
-        const note = v.note;
-        try { await patch(`/api/pools/${poolId}/members/${b.dataset.noteFor}`, {note}); openPool(poolId, S.poolStage); }
-        catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
-      });
-      $$("#pools-body [data-pool-remove]").forEach(b => b.onclick = async () => {
-        try { await del(`/api/pools/${poolId}/members/${b.dataset.poolRemove}`); openPool(poolId, S.poolStage); }
-        catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
-      });
-      // [data-resume] is handled by the global click listener in wire().
-    } catch(e) {
-      if (seq !== S.poolsReq) return;
-      console.error("openPool failed", e);
-      box.innerHTML = errorState("Could not load this pool");
-    }
-  }
-
   async function exportPool(poolId){
     // Authenticated download: fetch with the bearer token, then save the blob.
     try {
@@ -7673,37 +7832,130 @@
                        {title:"Export failed", kind:"err"}); }
   }
 
-  async function createPool(){
-    // Offer the agency's open job orders so a pool says which role it's for.
-    const jobOpts = [["", "— Not tied to a specific role —"]];
+  async function createPool(edit=null){
+    const seq = S.poolsReq;
+    const jobOpts = [["","No linked job order"]];
     try {
       const d = await get(employerDashboardPath());
       (d.jobs || []).filter(j => j.status === "active").forEach(j =>
         jobOpts.push([j.job_id, j.title + (j.city ? ` — ${j.city}${j.state_code ? ", " + j.state_code : ""}` : "")]));
-    } catch(e) { /* no org yet — pool can still be created untied */ }
+    } catch { /* A pool may be independent of a job. */ }
+    if (seq !== S.poolsReq || S.activePage !== "pools") return;
+    if (edit?.job_id && !jobOpts.some(([id]) => id === edit.job_id)) jobOpts.push([edit.job_id,edit.job_title || "Current job order"]);
     const v = await formDialog({
-      title: "New talent pool",
-      intro: "A shortlist you can move through stages, export, and email as a campaign. "
-           + "Link it to a job order so the desk knows what it's for.",
-      submit: "Create pool",
-      fields: [
-        {name:"name", label:"Pool name", required:true, wide:true,
-         placeholder:"ICU travel RNs — Q3"},
-        {name:"job_id", label:"Sourcing for (job order)", type:"select", options: jobOpts, wide:true},
-        {name:"description", label:"Description", hint:"optional", wide:true},
-        {name:"visibility", label:"Who can work it", type:"select",
-         options:[["private","Only me"],["team","Everyone at my agency"]]},
+      title:edit ? "Edit talent pool" : "New talent pool",
+      intro:"Organize candidates for a specific role, location or hiring team.",
+      submit:edit ? "Save changes" : "Create pool",
+      fields:[
+        {name:"name",label:"Pool name",required:true,wide:true,max:120,value:edit?.name,placeholder:"ICU nurses in Austin"},
+        {name:"job_id",label:"Job order",hint:"optional",type:"select",options:jobOpts,wide:true,value:edit?.job_id},
+        {name:"description",label:"Description",type:"textarea",hint:"optional",wide:true,value:edit?.description,
+         placeholder:"What are you looking for?"},
+        ...(!edit || edit.owner_user_id === S.user.user_id ? [{name:"visibility",label:"Who can work in this pool?",type:"select",wide:true,value:edit?.visibility,
+         options:[["private","Private · Only me"],["team","Team · Everyone at my agency"]]}] : []),
       ],
     });
-    if (!v) return;
+    if (!v || seq !== S.poolsReq) return;
     try {
-      await post("/api/pools", {name:v.name, description:v.description || null,
-                                job_id: v.job_id || null, visibility:v.visibility, color:"blue"});
-      toast("Save candidates to it from the directory.", {title:v.name});
-      loadPools();
+      if (edit) await patch(`/api/pools/${edit.pool_id}`,v);
+      else await post("/api/pools",{...v,job_id:v.job_id || null});
+      toast(edit ? "Changes saved." : "Pool created.", {title:v.name});
+      if (seq === S.poolsReq){
+        poolView.query = poolView.visibility = "";
+        loadPools();
+      }
     } catch(e) { toast(e.status === 409 ? "You already have a pool with that name. Pick another."
                             : (e.message || "The pool was not saved."),
-            {title:"Could not save pool", kind:"err"}); }
+            {title:"Could not save pool",kind:"err"}); }
+  }
+
+  function pickPoolCandidates(pool,members,seq){
+    const existing = new Set(members.map(m => m.profile_id)), picks = new Set();
+    const dialog = document.createElement("dialog");
+    dialog.className = "tp-picker";
+    dialog.setAttribute("aria-labelledby","tp-picker-title");
+    dialog.innerHTML = `<header><div><h2 id="tp-picker-title">Add candidates</h2><p>${esc(pool.name)}</p></div>
+        <button type="button" aria-label="Close" class="icon-btn" id="tp-close"><i class="fas fa-xmark"></i></button></header>
+      <form><label class="tp-search"><i class="fas fa-magnifying-glass"></i>
+        <input autofocus required type="search" autocomplete="off" maxlength="120" placeholder="Search candidate profiles" aria-label="Search candidate profiles"></label>
+        <button type="submit" class="tp-btn tp-primary">Search</button></form>
+      <div id="tp-choices" aria-live="polite"></div>
+      <div id="tp-steps"></div>
+      <footer><span id="tp-picked" role="status"></span><button class="tp-btn" id="tp-cancel">Cancel</button>
+        <button class="tp-btn tp-primary" id="tp-save" disabled>Add to pool</button></footer>`;
+    $("#modal-root").replaceChildren(dialog);
+    const field = dialog.querySelector("input"), choices = $("#tp-choices"), steps = $("#tp-steps");
+    const save = $("#tp-save"), picked = $("#tp-picked");
+    let request, busy = false;
+    const hint = () => choices.innerHTML = poolEmpty("user-plus","Find candidates","Search by name or specialty. Select one or more profiles to add.");
+    const update = () => {
+      picked.textContent = picks.size + " selected";
+      save.disabled = busy || !picks.size;
+    };
+    const close = () => { if (!busy) dialog.close(); };
+    $("#tp-close").onclick = $("#tp-cancel").onclick = close;
+    dialog.oncancel = e => { if (busy) e.preventDefault(); };
+    dialog.onclose = () => { request?.abort(); dialog.remove(); };
+    field.oninput = () => { request?.abort(); steps.replaceChildren(); hint(); };
+    choices.onchange = e => {
+      const input = e.target;
+      if (input.checked) picks.add(input.value); else picks.delete(input.value);
+      update();
+    };
+    async function search(offset){
+      const query = field.value.trim();
+      if (!query) return hint();
+      request?.abort();
+      request = new AbortController();
+      const signal = request.signal, limit = 10;
+      const params = new URLSearchParams({q:query,providers_only:"true",count:"false",limit,offset});
+      choices.innerHTML = loading("Searching profiles…");
+      steps.replaceChildren();
+      try {
+        const d = await getWithSignal("/api/profiles?" + params, signal);
+        if (signal.aborted || !dialog.open) return;
+        choices.innerHTML = d.items.map(m => {
+          const added = existing.has(m.profile_id);
+          return `<label class="tp-choice">
+            <input type="checkbox" value="${esc(m.profile_id)}" ${added?"disabled":""} ${added || picks.has(m.profile_id)?"checked":""}>
+            ${poolIdentity(m)}<span>${added ? "In pool" : esc(providerLocation(m))}</span></label>`;
+        }).join("") || poolEmpty("magnifying-glass","No matching profiles","Try another name or specialty.");
+        choices.scrollTop = 0;
+        if (offset || d.has_next){
+          steps.innerHTML = `<button class="tp-btn" ${!offset?"disabled":""}>Previous</button>Page ${1+offset/limit}
+            <button class="tp-btn" ${!d.has_next?"disabled":""}>Next</button>`;
+          steps.firstElementChild.onclick = () => search(offset-limit);
+          steps.lastElementChild.onclick = () => search(offset+limit);
+        }
+      } catch(err) {
+        if (!signal.aborted) choices.innerHTML = poolEmpty("circle-exclamation","Couldn’t search profiles","Try your search again.");
+      }
+    }
+    dialog.querySelector("form").onsubmit = e => { e.preventDefault(); search(0); };
+    save.onclick = async () => {
+      if (!picks.size || busy || seq !== S.poolsReq) return;
+      busy = true;
+      choices.inert = field.disabled = true;
+      update();
+      try {
+        const res = await post(`/api/pools/${pool.pool_id}/members`,{profile_ids:[...picks]});
+        for (const id of picks) {
+          if (res.missing?.includes(id)) continue;
+          S.poolMembership.set(id,[...new Set([...(S.poolMembership.get(id)||[]),pool.pool_id])]);
+        }
+        paintPoolButtons();
+        dialog.close();
+        toast(`${res.added} added${res.skipped ? ` · ${res.skipped} skipped` : ""}`,{title:pool.name});
+        if (seq === S.poolsReq) openPool(pool.pool_id);
+      } catch(err) {
+        choices.inert = field.disabled = busy = false;
+        update();
+        picked.textContent = "Couldn’t add candidates. Try again.";
+      }
+    };
+    hint();
+    update();
+    dialog.showModal();
   }
 
   // Repaint the Save/Saved pills from local state — no network, so an
