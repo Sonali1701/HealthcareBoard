@@ -70,7 +70,7 @@
     stateBlock("fa-triangle-exclamation", text, hint, "is-error");
   // Same state blocks, but legal inside a <tbody>. Column counts must match the
   // <thead> in board.html so the state spans the full table width.
-  const JOB_COLS = 5, PROVIDER_COLS = 8;   // NPI directory fields + selection/contact
+  const JOB_COLS = 5, PROVIDER_COLS = 7;   // NPI directory fields + selection/contact
   const stateRow = (cols, html) => `<tr class="row-state"><td colspan="${cols}">${html}</td></tr>`;
   const loadingRow = (cols, text) => stateRow(cols, loading(text));
   const emptyRow = (cols, text, hint, icon) => stateRow(cols, emptyState(text, hint, icon));
@@ -1503,45 +1503,47 @@
   }
   // Keep the directory size visible and show the current filtered estimate or
   // exact match count beside it when a search is active.
+  function paintDirectorySize(){
+    const exact = !hasNonCategoryFilters() && S.providerLastData?.total != null;
+    const n = exact ? S.providerLastData.total : S.directoryEstimate;
+    $("#pd-size").textContent = n == null ? "Provider directory" :
+      `${exact ? "" : "About "}${Number(n).toLocaleString()} active provider${Number(n) === 1 ? "" : "s"}`;
+  }
   function providerCountLabel(){
-    const estimate = hasNonCategoryFilters() ? S.providerEstimate : S.directoryEstimate;
-    if (hasNonCategoryFilters() && S.providerTotal != null) {
-      return `${Number(S.providerTotal).toLocaleString()} matching providers`;
-    }
-    if (estimate == null) return "NPI provider directory";
-    if (hasNonCategoryFilters() && S.providerEstimateIsLowerBound) return `At least ${Number(estimate).toLocaleString()} matching providers`;
-    return `~${Number(estimate).toLocaleString()} ${hasNonCategoryFilters() ? "matching providers" : "NPI providers"}`;
+    if (!hasNonCategoryFilters()) return "All providers";
+    if (!S.providerLastData) return "Search results";
+    const n = S.providerTotal ?? S.providerEstimate;
+    if (n == null) return "Matching providers";
+    const prefix = S.providerTotal != null ? "" : S.providerEstimateIsLowerBound ? "At least " : "About ";
+    return `${prefix}${Number(n).toLocaleString()} matching provider${Number(n) === 1 ? "" : "s"}`;
   }
   function renderProviderPage(data){
     const items = data.items || [];
     items.forEach(p => S.providerCards.set(p.npi, p));
     S.providerEstimate = data.estimated_total;
     S.providerEstimateIsLowerBound = !!data.estimate_is_lower_bound;
-    $("#providers-count").textContent = providerCountLabel();
-    $("#providers-grid").innerHTML = items.length ? items.map(providerRow).join("") : emptyRow(PROVIDER_COLS, "No providers match these filters",
-      "Try another specialty, state, ZIP code, or a wider radius.", "fa-user-doctor");
-    $$("#providers-grid .row-check").forEach(box => { box.checked = S.selected.has(box.dataset.pick); });
-    const all = $("#provider-select-all");
-    if (all) all.checked = items.length > 0 && items.every(p => S.selected.has(p.npi));
+    paintDirectorySize();
+    paintCounts();
+    $("#providers-grid").innerHTML = items.length ? items.map(providerRow).join("") : emptyRow(PROVIDER_COLS, "No matching providers",
+      "Try a different name, specialty or location, or increase the radius.", "fa-user-doctor");
     renderProviderBulkActions();
   }
   function renderPager(data){
-    const pager = $("#providers-pager"); if (!pager) return;
-    const shown = (data.items || []).length;
-    const start = shown ? S.providerOffset + 1 : 0;
-    const end = S.providerOffset + shown;
-    // Only the heading reports a total. The pager describes the actual
-    // displayed range, including before the active directory count arrives.
-    const label = !shown ? "" :
-      `Page ${Math.floor(S.providerOffset / PAGE_SIZE) + 1} · ${start.toLocaleString()}–${end.toLocaleString()}`;
-    pager.innerHTML = shown ? `
-      <button class="btn small" id="prov-prev" ${S.providerOffset <= 0 ? "disabled" : ""}><i class="fas fa-chevron-left"></i> Prev</button>
-      <span class="pager-label">${label}</span>
-      <button class="btn small" id="prov-next" ${!S.providerHasNext ? "disabled" : ""}>Next <i class="fas fa-chevron-right"></i></button>` : "";
-    const prev = $("#prov-prev"), next = $("#prov-next");
-    if (prev) prev.onclick = () => { if (S.providerOffset > 0){ S.providerOffset = Math.max(0, S.providerOffset - PAGE_SIZE); loadProviders(); document.querySelector('.main').scrollTo(0,0); } };
-    if (next) next.onclick = () => { if (S.providerHasNext){ S.providerOffset += PAGE_SIZE; loadProviders(); document.querySelector('.main').scrollTo(0,0); } };
+    const shown = data.items?.length || 0;
+    const start = S.providerOffset + 1, end = S.providerOffset + shown;
+    $$("#page-providers .pd-pager").forEach(pager => {
+      pager.innerHTML = !shown && !S.providerOffset ? "" : `
+        <span>${shown ? `${start.toLocaleString()}–${end.toLocaleString()}` : "End of results"}</span>
+        <button type="button" aria-label="Previous page" ${!S.providerOffset ? "disabled" : ""}><i class="fas fa-chevron-left"></i></button>
+        <button type="button" aria-label="Next page" ${!S.providerHasNext ? "disabled" : ""}><i class="fas fa-chevron-right"></i></button>`;
+      pager.querySelectorAll("button").forEach((button, i) => button.onclick = () => {
+        S.providerOffset = Math.max(0, S.providerOffset + (i ? PAGE_SIZE : -PAGE_SIZE));
+        loadProviders();
+        $(".pd-results").scrollIntoView({block:"start"});
+      });
+    });
   }
+
   function providerFilterChanged(){
     S.providerOffset = 0;
     S.providerTotal = null;
@@ -1605,25 +1607,26 @@
     }
     return part;
   }
-  function providerRow(p,i){
-    S.providerCards.set(p.npi, p);
-    const loc = [formatProviderNamePart(p.city), p.state_code, p.zip_code].filter(Boolean).join(", ");
-    const name = [p.first_name, p.middle_name, p.last_name].filter(Boolean).map(formatProviderNamePart).filter(Boolean).join(" ");
-    const avatarInitials = `${formatProviderNamePart(p.first_name).slice(0,1)}${formatProviderNamePart(p.last_name).slice(0,1)}`.toUpperCase();
-    return '<tr data-row="' + esc(p.npi) + '">' +
-      '<td><input type="checkbox" class="row-check" data-pick="' + esc(p.npi) + '" aria-label="Select ' + esc(name) + '"></td>' +
-      '<td><div class="cell-user"><span class="avatar">' +
-      esc(p.initials || initials(p.first_name, p.last_name)) +
-      '</span><div class="cell-id"><div class="cell-name">' + esc(name) +
-      '</div><div class="cell-sub">NPI ' + esc(p.npi) +
-      '</div></div></div></td>' +
-      '<td>' + (p.credential ? esc(p.credential) : '<span class="cell-none">—</span>') + '</td>' +
-      '<td>' + (p.specialty ? esc(p.specialty) : '<span class="cell-none">Not listed</span>') + '</td>' +
-      '<td><span class="badge">' + esc(p.taxonomy_code) + '</span></td>' +
-      '<td>' + (loc ? esc(loc) : '<span class="cell-none">—</span>') + '</td>' +
-      '<td><span class="badge">' + esc(p.status) + '</span></td>' +
-      '<td>' + directoryContactCell(p) + '</td></tr>';
+  function providerRow(p){
+    const city = [formatProviderNamePart(p.city), p.state_code].filter(Boolean).join(", ");
+    const name = [p.first_name, p.middle_name, p.last_name].map(formatProviderNamePart).filter(Boolean).join(" ") || "Name unavailable";
+    const id = esc(p.npi);
+    const active = p.status === "ACTIVE";
+    const letters = initials(formatProviderNamePart(p.first_name), formatProviderNamePart(p.last_name));
+    return `<tr data-row="${id}">
+      <td><input type="checkbox" class="row-check" data-pick="${id}" aria-label="Select ${esc(name)}" ${S.selected.has(p.npi) ? "checked" : ""}></td>
+      <td><div class="cell-user"><span class="pd-initials" aria-hidden="true">${esc(letters)}</span>
+        <div class="cell-id"><strong>${esc(name)}</strong>
+          <button class="pd-npi" type="button" data-copy-npi="${id}" title="Copy NPI" aria-label="Copy NPI ${id}">NPI ${id} <i class="far fa-copy" aria-hidden="true"></i></button>
+        </div></div></td>
+      <td>${esc(p.credential || "—")}</td>
+      <td>${esc(p.specialty || "Not listed")}${p.taxonomy_code ? `<small title="Taxonomy code">${esc(p.taxonomy_code)}</small>` : ""}</td>
+      <td>${esc(city || "Not listed")}${p.zip_code ? `<small>${esc(p.zip_code)}</small>` : ""}</td>
+      <td><span class="pd-status ${active ? "active" : ""}">${esc(active ? "Active" : p.status || "Unknown")}</span></td>
+      <td>${directoryContactCell(p)}</td>
+    </tr>`;
   }
+
   function directoryContactCell(p){
     const contact = S.directoryContacts.get(p.npi);
     if (contact && contact.status === "completed") return `<div class="contact-cell is-revealed">
@@ -1653,88 +1656,145 @@
     }
     const seq = ++S.providerReq;
     const needsNetwork = !(S.providerCache.get(requestKey)?.until > Date.now());
+    paintProviderChips();
+    const grid = $("#providers-grid"), status = $("#provider-loading-status");
+    S.providerLastData = null;
     if (needsNetwork) {
-      const status = $("#provider-loading-status");
-      status.classList.remove("hidden", "is-error");
-      status.innerHTML = '<span class="spinner sm"></span><strong>Updating providers…</strong><span>New results will appear here.</span>';
-      if (S.providerLastData) {
-        $("#providers-grid").setAttribute("aria-busy", "true");
-        $("#providers-grid").innerHTML = loadingRow(PROVIDER_COLS, "Updating providers...");
-        $("#providers-pager").innerHTML = "";
-        $("#providers-count").textContent = "Updating results…";
-      } else {
-        $("#providers-grid").innerHTML = loadingRow(PROVIDER_COLS, "Loading providers...");
-        $("#providers-count").textContent = providerCountLabel();
-      }
+      status.classList.remove("hidden");
+      grid.setAttribute("aria-busy", "true");
+      grid.innerHTML = loadingRow(PROVIDER_COLS, "Loading providers…");
+      paintCounts();
+      $$("#page-providers .pd-pager").forEach(pager => pager.replaceChildren());
+      renderProviderBulkActions();
     }
     try {
       const data = await fetchProviders(params);
-      if (seq !== S.providerReq) return;   // a newer request superseded this one
-      if (data.total != null) S.providerTotal = data.total;
-      else S.providerTotal = null;
+      if (seq !== S.providerReq) return;
+      S.providerTotal = data.total ?? null;
       S.providerHasNext = !!data.has_next;
       S.providerLastData = data;
-      $("#providers-grid").removeAttribute("aria-busy");
-      $("#provider-loading-status").classList.add("hidden");
       renderProviderPage(data);
       renderPager(data);
-      renderProviderBulkActions();
-      // Load dropdown choices after the visible page so facet queries do not
-      // compete with the first provider result request.
-      if (!S.facetsLoaded) loadProviderFacets();
     } catch(e) {
       if (seq !== S.providerReq) return;
-      // Superseded provider searches are intentionally aborted when a new
-      // filter value starts. Browsers may report this as an AbortError or as
-      // the generic "signal is aborted without reason" TypeError. It is not
-      // a directory/database failure and should never be shown as one.
-      const cancelled = e && (
-        e.name === "AbortError" ||
-        /signal is aborted without reason|the operation was aborted/i.test(e.message || "") ||
-        !!(S.providerAbort && S.providerAbort.signal.aborted)
-      );
-      if (cancelled) {
-        $("#providers-grid").removeAttribute("aria-busy");
-        const status = $("#provider-loading-status");
+      const message = e.status === 403 ? "Recruiter access required" : "Couldn’t load providers";
+      grid.innerHTML = stateRow(PROVIDER_COLS, errorState(message, "Check your connection and try again.") +
+        '<button type="button" class="pd-retry">Retry search</button>');
+      $(".pd-retry").onclick = loadProviders;
+    } finally {
+      if (seq === S.providerReq) {
+        grid.removeAttribute("aria-busy");
         status.classList.add("hidden");
-        status.classList.remove("is-error");
-        if (!S.providerLastData) {
-          $("#providers-grid").innerHTML = emptyRow(PROVIDER_COLS, "Search cancelled", "Change a filter to load providers.", "fa-user-doctor");
-        }
-        $("#providers-count").textContent = providerCountLabel();
-        return;
-      }
-      $("#providers-grid").removeAttribute("aria-busy");
-      const status = $("#provider-loading-status");
-      status.classList.remove("hidden");
-      status.classList.add("is-error");
-      status.innerHTML = '<i class="fas fa-triangle-exclamation"></i><strong>Provider search failed.</strong><span>' + esc(e.message || "Please retry the search.") + '</span>';
-      $("#providers-grid").innerHTML = loadingRow(PROVIDER_COLS, e.status === 403 ? "Recruiter access required." : "Could not load providers.");
-      $("#providers-pager").innerHTML = "";
-      if (!S.providerLastData) {
-        const message = e.status === 403 ? "Recruiter access required." : "Could not load providers.";
-        $("#providers-grid").innerHTML = stateRow(PROVIDER_COLS,
-          errorState(message, "The results will remain here when the service responds."));
+        // The results request takes priority over retrieving filter choices.
+        if (!S.facetsLoaded) loadProviderFacets();
       }
     }
+  }
+  function setProviderOption(selector, value){
+    const select = $(selector);
+    if (value && ![...select.options].some(option => option.value === value)) {
+      select.add(new Option(value, value));
+    }
+    select.value = value || "";
   }
   async function loadProviderFacets(){
     if (!isRecruiter() || S.facetsLoaded || S.facetsLoading) return;
     S.facetsLoading = true;
+    $("#pd-facet-error").hidden = true;
     try {
       const f = await get("/api/provider-directory/facets");
+      // The user may be editing the query or ZIP while the options load.
+      for (const [selector, options] of [["#provider-specialty", f.specialties], ["#provider-state", f.states]]) {
+        const select = $(selector), value = select.value;
+        select.length = 1;
+        for (const option of options || []) select.add(new Option(option, option));
+        setProviderOption(selector, value);
+      }
       S.facetsLoaded = true;
-      S.directoryEstimate = f.estimated_total || 0;
-      const specialtySelect = $("#provider-specialty");
-      if (specialtySelect) specialtySelect.innerHTML = `<option value="">Any specialty</option>` + (f.specialties || []).map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
-      $("#provider-state").innerHTML = `<option value="">Any state</option>` + (f.states || []).map(v => `<option>${esc(v)}</option>`).join("");
-      // The selects only just gained their options — re-apply any active filter
-      // (e.g. one the copilot set) so the dropdowns reflect it.
-      syncProviderControls();
-      // Show the table-size estimate without delaying the first result page.
-      paintCounts();
-    } catch(e) {} finally { S.facetsLoading = false; }
+      S.directoryEstimate = f.estimated_total;
+      paintDirectorySize();
+    } catch(e) { $("#pd-facet-error").hidden = false; }
+    finally { S.facetsLoading = false; }
   }
+  function paintProviderChips(){
+    const {q, specialty, state_code, zip, radius_mi} = S.provider;
+    const entries = Object.entries({q, specialty, state_code, zip:zip && `Within ${radius_mi || 25} mi of ${zip}`}).filter(([,v]) => v);
+    $("#pd-active").hidden = !entries.length;
+    $("#pd-chips").innerHTML = entries.map(([k,v]) =>
+      `<button type="button" data-remove-filter="${k}" aria-label="Remove ${esc(v)}">${esc(v)} <i class="fas fa-xmark"></i></button>`).join("");
+  }
+  function wireProviderSearch(){
+    const q = $("#provider-q"), zip = $("#provider-zip"), radius = $("#provider-radius");
+    const toggle = $("#pd-toggle"), saved = $("#pd-saved");
+    const expand = open => toggle.setAttribute("aria-expanded", String(open));
+    const paintRadius = () => {
+      radius.disabled = zip.value.length !== 5;
+      $("#pd-distance").hidden = radius.disabled;
+      $("#pd-zip-label").textContent = zip.value;
+      $("#radius-value").textContent = radius.value;
+      const pct = (radius.value - radius.min) * 100 / (radius.max - radius.min);
+      radius.style.background = `linear-gradient(90deg,var(--accent) ${pct}%,var(--line) ${pct}%)`;
+      $("#pd-zip-error").hidden = true;
+      zip.removeAttribute("aria-invalid");
+    };
+    let timer;
+    function submit(force = false){
+      clearTimeout(timer);
+      if (zip.value && zip.value.length !== 5) {
+        expand(true);
+        $("#pd-zip-error").hidden = false;
+        zip.setAttribute("aria-invalid", "true");
+        if (force) zip.focus();
+        return false;
+      }
+      const next = {q:q.value.trim(), specialty:$("#provider-specialty").value,
+        state_code:$("#provider-state").value, zip:zip.value, radius_mi:radius.value};
+      if (force || Object.keys(next).some(k => next[k] !== S.provider[k])) {
+        S.provider = next;
+        providerFilterChanged();
+      }
+      return true;
+    }
+    q.oninput = () => { clearTimeout(timer); timer = setTimeout(submit, 220); };
+    zip.oninput = () => {
+      clearTimeout(timer);
+      zip.value = zip.value.replace(/\D/g,"").slice(0,5);
+      paintRadius();
+      if (!zip.value || zip.value.length === 5) timer = setTimeout(submit, 350);
+    };
+    radius.oninput = paintRadius;
+    radius.onchange = $("#provider-specialty").onchange = $("#provider-state").onchange = () => submit();
+    $("#pd-form").onsubmit = e => { e.preventDefault(); submit(true); };
+    toggle.onclick = () => expand(toggle.getAttribute("aria-expanded") !== "true");
+    $("#pd-facet-retry").onclick = loadProviderFacets;
+    $("#pd-home").onclick = () => showPage("dashboard");
+    $("#search-reset").onclick = () => {
+      clearTimeout(timer);
+      S.provider = {q:"", specialty:"", zip:"", radius_mi:"25", state_code:""};
+      syncProviderControls();
+      providerFilterChanged();
+      q.focus();
+    };
+    $("#pd-chips").onclick = e => {
+      const key = e.target.closest("[data-remove-filter]")?.dataset.removeFilter;
+      if (!key) return;
+      const field = {q, specialty:$("#provider-specialty"), state_code:$("#provider-state"), zip}[key];
+      field.value = "";
+      if (key === "zip") { radius.value = "25"; paintRadius(); }
+      submit();
+    };
+    $("#provider-save-search").onclick = () => { if (submit()) saveCurrentSearch(); };
+    saved.ontoggle = () => { if (saved.open && !S.searches) loadSavedSearches(); };
+    document.addEventListener("click", e => { if (!saved.contains(e.target)) saved.open = false; });
+    saved.onkeydown = e => { if (e.key === "Escape") { saved.open = false; saved.querySelector("summary").focus(); } };
+    $("#providers-grid").onclick = async e => {
+      const npi = e.target.closest("[data-copy-npi]")?.dataset.copyNpi;
+      if (!npi) return;
+      try { await navigator.clipboard.writeText(npi); toast("NPI copied."); }
+      catch { toast(`NPI ${npi}`, {title:"Copy unavailable"}); }
+    };
+  }
+
 
   function fieldRow(label, value, hint){
     return `<div><div class="muted">${esc(label)}</div><strong>${
@@ -3893,8 +3953,8 @@
   function syncProviderControls(){
     const s = S.provider, set = (sel, v) => { const el = $(sel); if (el) el.value = v || ""; };
     set("#provider-q", s.q);
-    set("#provider-state", s.state_code);
-    set("#provider-specialty", s.specialty);
+    setProviderOption("#provider-state", s.state_code);
+    setProviderOption("#provider-specialty", s.specialty);
     set("#provider-zip", s.zip);
     const radius = $("#provider-radius");
     if (radius){
@@ -4555,50 +4615,7 @@
     const vSignout = $("#verify-signout");
     if (vSignout) vSignout.onclick = () => { setToken(""); setRefresh(""); location.reload(); };
     ["job-q","job-type","job-state"].forEach(id => { const el = $("#" + id); el.addEventListener(id === "job-q" ? "input" : "change", debounce(loadJobs, 250)); });
-    $("#provider-q").addEventListener("input", debounce(() => {
-      if (S.provider.q === $("#provider-q").value.trim()) return;
-      S.provider.q = $("#provider-q").value.trim();
-      providerFilterChanged();
-    }, 220));
-    $("#provider-specialty").onchange = () => {
-      S.provider.specialty = $("#provider-specialty").value;
-      providerFilterChanged();
-    };
-    const radiusEl = $("#provider-radius");
-    const radiusControl = radiusEl.closest(".radius-control");
-    const paintRadius = () => {
-      const pct = ((radiusEl.value - radiusEl.min) / (radiusEl.max - radiusEl.min)) * 100;
-      radiusEl.style.background = "linear-gradient(90deg, var(--accent) " + pct + "%, var(--line) " + (100-pct) + "%)";
-      const rv = $("#radius-value"); if (rv) rv.textContent = radiusEl.value;
-      if (radiusControl) radiusControl.classList.toggle("is-disabled", radiusEl.disabled);
-      const hint = $("#provider-radius-hint");
-      if (hint) hint.textContent = radiusEl.disabled
-        ? "Enter a ZIP code above to enable distance filtering."
-        : "Radius is measured from the ZIP code above.";
-    };
-    paintRadius();
-    radiusEl.addEventListener("input", paintRadius);
-    radiusEl.addEventListener("change", () => {
-      S.provider.radius_mi = radiusEl.value;
-      if (S.provider.zip) providerFilterChanged();
-    });
-    $("#provider-zip").addEventListener("input", debounce(() => {
-      const z = $("#provider-zip").value.replace(/\D/g, "").slice(0, 5);
-      $("#provider-zip").value = z;
-      S.provider.zip = /^\d{5}$/.test(z) ? z : "";
-      radiusEl.disabled = !S.provider.zip;
-      paintRadius();
-      if (!z || z.length === 5) providerFilterChanged();
-    }, 350));
-    $("#provider-search-action").onclick = () => {
-      S.provider.q = $("#provider-q").value.trim();
-      const z = $("#provider-zip").value.replace(/\D/g, "").slice(0, 5);
-      $("#provider-zip").value = z;
-      S.provider.zip = /^\d{5}$/.test(z) ? z : "";
-      radiusEl.disabled = !S.provider.zip;
-      paintRadius();
-      providerFilterChanged();
-    };
+    wireProviderSearch();
     const paintDataRadius = () => {
       const input = $("#data-radius");
       const enabled = Boolean(S.dataFilters.zip_code);
@@ -4608,10 +4625,6 @@
       if (hint) hint.textContent = enabled
         ? "Radius is measured from the ZIP code above."
         : "Enter a ZIP code above to enable distance filtering.";
-    };
-    $("#provider-state").onchange = () => {
-      S.provider.state_code = $("#provider-state").value;
-      providerFilterChanged();
     };
     ["q","zip"].forEach(key => {
       const el = $("#data-" + key);
@@ -4670,23 +4683,6 @@
     $("#data-bulk-find-contact").onclick = () => findDataContacts(
       [...S.dataSelected].filter(k => !k.startsWith("extension:") &&
         !["queued","processing","completed"].includes(S.dataLookupJobs.get(k)?.status)));
-    const resetBtn = $("#search-reset");
-    if (resetBtn) resetBtn.onclick = () => {
-      S.provider = {q:"", specialty:"", zip:"", radius_mi:"25", state_code:""};
-      S.providerOffset = 0;
-      S.providerTotal = null;
-      S.providerEstimate = null;
-      S.providerEstimateIsLowerBound = false;
-      $("#provider-q").value = "";
-      $("#provider-specialty").value = "";
-      $("#provider-state").value = "";
-      $("#provider-zip").value = "";
-      radiusEl.value = 25; radiusEl.disabled = true; paintRadius();
-      loadProviders();
-      toast("Filters cleared.", {title: "Reset"});
-    };
-    const saveProviderSearch = $("#provider-save-search");
-    if (saveProviderSearch) saveProviderSearch.onclick = saveCurrentSearch;
     document.body.addEventListener("click", e => {
       const apply = e.target.closest("[data-apply]"); if (apply) applyJob(apply.dataset.apply);
       const resume = e.target.closest("[data-resume]"); if (resume) viewResume(resume.dataset.resume);
@@ -4797,8 +4793,15 @@
     const providerSelectAll = $("#provider-select-all");
     if (providerSelectAll) providerSelectAll.onchange = () => {
       const on = providerSelectAll.checked;
-      $$("#providers-grid .row-check").forEach(box => { box.checked = on; togglePick(box.dataset.pick, on); });
-      providerSelectAll.checked = on;
+      $$("#providers-grid .row-check").forEach(box => {
+        if (on) S.selected.add(box.dataset.pick); else S.selected.delete(box.dataset.pick);
+      });
+      $$("[data-pick]").forEach(box => {
+        box.checked = S.selected.has(box.dataset.pick);
+        box.closest("tr")?.classList.toggle("is-selected", box.checked);
+      });
+      renderBulkBar();
+      renderProviderBulkActions();
     };
     const directoryBulkFind = $("#provider-bulk-find-contact");
     if (directoryBulkFind) directoryBulkFind.onclick = bulkLookupDirectoryContacts;
@@ -6622,6 +6625,7 @@
   }
   function describeSearch(p){
     const bits = [p.q, p.license_title, p.specialty, p.state_code, p.city,
+                  p.zip ? `Within ${p.radius_mi || 25} mi of ${p.zip}` : "",
                   p.resume_status === "with_resume" ? "with résumé" :
                   p.resume_status === "without_resume" ? "without résumé" : ""];
     return bits.filter(Boolean).join(" · ") || "all providers";
@@ -6629,22 +6633,25 @@
   function renderSavedChips(){
     if (S.searches) renderDashboardSearches();
     const box = $("#saved-chips"); if (!box) return;
-    box.innerHTML = (S.searches || []).map(s => `
-      <span class="saved-chip" data-search="${s.search_id}" title="${esc(describeSearch(s.params || {}))}">
-        <b>${esc(s.name)}</b>
-        ${s.new_matches ? `<span class="new">+${s.new_matches}</span>` : ""}
-        <button class="drop" data-search-del="${s.search_id}" title="Delete"><i class="fas fa-xmark"></i></button>
-      </span>`).join("");
-    $$("#saved-chips .saved-chip").forEach(c => c.onclick = e => {
-      if (e.target.closest("[data-search-del]")) return;
-      applySavedSearch(c.dataset.search);
+    const searches = (S.searches || []).filter(s => s.kind === "providers");
+    box.innerHTML = searches.map(s => `
+      <div>
+        <button type="button" data-search="${esc(s.search_id)}"><strong>${esc(s.name)}</strong>
+          <small>${esc(describeSearch(s.params || {}))}</small></button>
+        <button type="button" data-search-del="${esc(s.search_id)}" aria-label="Delete ${esc(s.name)}"><i class="far fa-trash-can"></i></button>
+      </div>`).join("") || "<p>Use Save search to keep your filters here.</p>";
+    box.querySelectorAll("[data-search]").forEach(b => b.onclick = () => {
+      $("#pd-saved").open = false;
+      applySavedSearch(b.dataset.search);
     });
-    $$("#saved-chips [data-search-del]").forEach(b => b.onclick = async e => {
-      e.stopPropagation();
-      try { await del(`/api/saved-searches/${b.dataset.searchDel}`); loadSavedSearches(); }
+    box.querySelectorAll("[data-search-del]").forEach(b => b.onclick = async () => {
+      $("#pd-saved").open = false;
+      if (!await confirmDialog({title:"Delete saved search?", body:"This also stops its alerts.", confirm:"Delete", danger:true})) return;
+      try { await del(`/api/saved-searches/${encodeURIComponent(b.dataset.searchDel)}`); loadSavedSearches(); }
       catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
     });
   }
+
   async function loadSavedSearches(){
     if (!isRecruiter()) return;
     try {
@@ -6652,6 +6659,7 @@
       S.searches = d.items || [];
       renderSavedChips();
     } catch(e) {
+      if (!S.searches) $("#saved-chips").innerHTML = "<p>Couldn’t load searches. Reopen to retry.</p>";
       if (S.activePage === "dashboard" && !S.searches && isRecruiter()){
         $("#dash-saved").innerHTML = dashEmpty("circle-exclamation", "Couldn’t load saved searches", "Please try again.", "Retry", "dashboard");
       }
@@ -6686,6 +6694,7 @@
     const name = v.name;
     try {
       await post("/api/saved-searches", {name: name.trim(), params: currentSearchParams(), notify: true});
+      toast("Search saved.");
       loadSavedSearches();
     } catch(e) { toast(e.status === 409 ? "You already have a search with that name. Pick another."
                                         : (e.message || "The search was not saved."),
@@ -7033,8 +7042,14 @@
     const label = $("#provider-bulk-count"), button = $("#provider-bulk-find-contact"), clear = $("#provider-bulk-clear");
     if (!label || !button || !clear) return;
     const selected = [...S.selected].filter(id => { const p = S.providerCards.get(id); return p && p.npi === id; });
+    $("#pd-bulk").hidden = !selected.length;
+    const all = $("#provider-select-all"), boxes = $$("#providers-grid .row-check");
+    all.disabled = !boxes.length;
+    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    all.indeterminate = !all.checked && boxes.some(b => b.checked);
     const eligible = eligibleDirectoryLookupNpis();
-    label.textContent = selected.length ? `${selected.length} selected` : "";
+    button.disabled = eligible.length > 20;
+    label.textContent = selected.length + " selected" + (eligible.length > 20 && S.features.contact_lookup ? " · Choose up to 20 for contact lookup" : "");
     button.classList.toggle("hidden", !S.features.contact_lookup || !eligible.length);
     button.innerHTML = `<i class="fas fa-magnifying-glass"></i>Find contacts${eligible.length ? ` (${eligible.length})` : ""}`;
     clear.classList.toggle("hidden", !selected.length);
@@ -7046,9 +7061,8 @@
     npis.forEach(npi => {
       S.directoryContacts.set(npi, {status:"queued"});
       refreshAiCard(npi);
-      const row = S.providerLastData && S.providerLastData.items.find(p => p.npi === npi);
-      if (row) renderProviderPage(S.providerLastData);
     });
+    if (S.providerLastData?.items.some(p => npis.includes(p.npi))) renderProviderPage(S.providerLastData);
     try {
       const employerId = S.employer && S.employer.employer_id;
       const queuePath = "/api/provider-directory/contacts/lookup"
@@ -7740,6 +7754,8 @@
       ? requested : (saved && document.getElementById("page-" + saved) ? saved : "dashboard");
     if (initial === "medhuntreplies" && !S.features.medhunt_backend) initial = "dashboard";
     S.searches = null;
+    $("#pd-saved").open = false;
+    $("#saved-chips").innerHTML = "<p>Loading searches…</p>";
     showPage(initial);
     handlePurchaseReturn();
     if (S.activePage !== "dashboard" || !isRecruiter()) refreshUnreadBadge();

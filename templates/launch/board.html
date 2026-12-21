@@ -413,6 +413,7 @@
   <main class="main">
     <header class="topbar">
       <div class="finder-caption"><button id="ai-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>AI Search</div>
+      <div class="pd-caption"><button id="pd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Providers</div>
       <div class="dash-caption">Dashboard</div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
@@ -555,53 +556,79 @@
       <div class="ai-thread" id="jai-thread"></div>
     </section>
 
-    <section id="page-providers" class="page">
-      <div class="section-head"><div><h1>Providers</h1><p id="providers-count">Loading providers...</p></div></div>
-      <div class="directory-searchbar">
-        <label class="directory-searchfield"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Search providers</span><input id="provider-q" placeholder="Specialty, name, credential, or NPI"></label>
-        <label class="directory-searchfield directory-locationfield"><i class="fas fa-location-dot" aria-hidden="true"></i><span class="sr-only">ZIP code</span><input id="provider-zip" maxlength="5" inputmode="numeric" placeholder="ZIP code"></label>
-        <button class="btn primary directory-search-action" type="button" id="provider-search-action"><i class="fas fa-magnifying-glass"></i>Search</button>
-      </div>
-      <div class="directory-distance-bar" aria-label="Provider distance filter">
-        <div class="radius-control is-disabled" title="Distance from the ZIP code">
-          <div class="radius-label"><span>Distance from ZIP code</span><strong><b id="radius-value">25</b> mi</strong></div>
-          <div class="radius-track"><span>5 mi</span><input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Provider distance in miles"><span>250 mi</span></div>
+    <section id="page-providers" class="page" aria-labelledby="pd-title">
+      <div class="pd-heading">
+        <div><h1 id="pd-title">Providers</h1>
+          <p><i class="fas fa-address-card" aria-hidden="true"></i> NPI Registry <span aria-hidden="true">·</span> <span id="pd-size">Provider directory</span></p>
         </div>
-        <span class="directory-distance-hint" id="provider-radius-hint">Enter a ZIP code above to enable distance filtering.</span>
-      </div>
-      <div class="directory-layout">
-        <aside class="directory-filter-panel" aria-label="Provider filters">
-          <div class="directory-filter-heading"><h2>Filters</h2><button class="btn ghost small" id="search-reset" type="button">Clear all</button></div>
-          <label class="directory-filter"><span>Specialty</span><select id="provider-specialty" class="input"><option value="">Any specialty</option></select></label>
-          <label class="directory-filter"><span>State</span><select id="provider-state" class="input"><option value="">Any state</option></select></label>
-          <p class="directory-source-note">Provider details and taxonomy come from the NPI Registry.</p>
-        </aside>
-        <div class="directory-results">
-          <div class="provider-results-toolbar">
-            <div><strong>Provider results</strong><span id="provider-bulk-count" class="muted"></span></div>
-            <button class="btn ghost small" id="provider-save-search" type="button"><i class="fas fa-bookmark"></i>Save search</button>
-          </div>
-          <div class="saved-row directory-bulk-actions">
-            <button class="btn small hidden" id="provider-bulk-find-contact"><i class="fas fa-magnifying-glass"></i>Find contacts</button>
-            <button class="btn ghost small hidden" id="provider-bulk-clear">Clear selection</button>
-          </div>
-          <div id="provider-loading-status" class="provider-loading-status hidden" role="status" aria-live="polite">
-            <span class="spinner sm"></span><strong>Updating providers…</strong><span>New results will appear here.</span>
-          </div>
-          <div class="table-wrap directory-table-wrap" id="providers-table-wrap">
-            <table class="table">
-              <thead><tr>
-                <th><input id="provider-select-all" type="checkbox" aria-label="Select all providers on this page"></th>
-                <th>Provider</th><th>Credential</th><th>Specialty</th>
-                <th>Taxonomy code</th><th>Location</th><th>NPI status</th><th>Contact</th>
-              </tr></thead>
-              <tbody id="providers-grid"></tbody>
-            </table>
-          </div>
-          <div id="providers-pager" class="pager"></div>
+        <div class="pd-actions">
+          <details id="pd-saved">
+            <summary><i class="far fa-bookmark" aria-hidden="true"></i>Saved searches <i class="fas fa-chevron-down" aria-hidden="true"></i></summary>
+            <div id="saved-chips"><p>Loading searches…</p></div>
+          </details>
+          <button type="button" id="provider-save-search"><i class="fas fa-plus" aria-hidden="true"></i>Save search</button>
         </div>
+      </div>
+      <form id="pd-form" aria-label="Search providers" role="search" novalidate>
+        <div class="pd-fields">
+          <label class="pd-query" for="provider-q">Search providers
+            <span class="pd-input"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+            <input id="provider-q" type="search" autocomplete="off" maxlength="120" placeholder="Name, credential, specialty or NPI"></span>
+          </label>
+          <button id="pd-toggle" type="button" aria-expanded="false" aria-controls="pd-filters"><i class="fas fa-sliders" aria-hidden="true"></i>Filters</button>
+          <div id="pd-filters">
+            <label class="pd-specialty">Specialty
+              <select id="provider-specialty"><option value="">Any specialty</option></select>
+            </label>
+            <label>State
+              <select id="provider-state"><option value="">Any state</option></select>
+            </label>
+            <label>ZIP code
+              <span class="pd-input"><i class="fas fa-location-dot" aria-hidden="true"></i><input id="provider-zip" aria-describedby="pd-zip-error" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="ZIP code"></span>
+            </label>
+          </div>
+          <button type="submit" id="provider-search-action"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>Search</button>
+        </div>
+        <div id="pd-distance" hidden>
+          <label for="provider-radius">Distance from <span id="pd-zip-label"></span></label>
+          <input type="range" id="provider-radius" min="5" max="250" step="5" value="25" disabled aria-label="Distance in miles">
+          <output for="provider-radius"><b id="radius-value">25</b> mi</output>
+        </div>
+        <p id="pd-zip-error" role="alert" hidden>Enter all five ZIP code digits or clear the field.</p>
+        <div id="pd-facet-error" hidden>Filter options couldn’t load. <button type="button" id="pd-facet-retry">Try again</button></div>
+        <div id="pd-active" hidden>
+          <div id="pd-chips" aria-label="Applied filters"></div>
+          <button id="search-reset" type="button">Clear all</button>
+        </div>
+      </form>
+
+      <div class="pd-results">
+        <div class="pd-toolbar">
+          <div class="pd-meta">
+            <h2 id="providers-count" aria-live="polite">Provider results</h2>
+            <span id="provider-loading-status" role="status" class="hidden">Updating…</span>
+          </div>
+          <div class="pd-pager" id="pd-top-pager"></div>
+        </div>
+        <div id="pd-bulk" hidden>
+          <strong id="provider-bulk-count"></strong>
+          <button id="provider-bulk-find-contact" class="hidden" type="button">Find contacts</button>
+          <button id="provider-bulk-clear" type="button">Clear selection</button>
+        </div>
+        <div id="providers-table-wrap">
+          <table class="pd-table" aria-label="NPI providers">
+            <thead><tr>
+              <th scope="col"><input id="provider-select-all" type="checkbox" aria-label="Select all providers on this page" disabled></th>
+              <th scope="col">Provider</th><th scope="col">Credential</th><th scope="col">Specialty</th>
+              <th scope="col">Location</th><th scope="col">NPI status</th><th scope="col">Contact</th>
+            </tr></thead>
+            <tbody id="providers-grid"></tbody>
+          </table>
+        </div>
+        <div id="providers-pager" class="pd-pager"></div>
       </div>
     </section>
+
 
     <section id="page-data" class="page">
       <div class="section-head"><div><h1>Data</h1><p id="data-count">Recovered candidate and license records</p></div></div>
