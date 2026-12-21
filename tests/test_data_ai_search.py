@@ -17,6 +17,14 @@ class DataAiSearchTests(unittest.TestCase):
         self.assertEqual(filters["min_experience"], 5)
         self.assertEqual(notes, [])
 
+    def test_resume_filter_is_not_a_specialty_or_role(self):
+        first, _ = _copilot_data_filters("registered nurses with resumes")
+        self.assertNotIn("specialty", first)
+        self.assertEqual(first["resume"], "with")
+        second, _ = _copilot_data_filters("without a résumé", first)
+        self.assertEqual(second["q"], first["q"])
+        self.assertEqual(second["resume"], "without")
+
     def test_followup_keeps_data_filters(self):
         first, _ = _copilot_data_filters("registered nurses with resumes")
         second, _ = _copilot_data_filters("only in Florida", first)

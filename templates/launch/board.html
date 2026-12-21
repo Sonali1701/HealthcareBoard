@@ -412,7 +412,8 @@
 
   <main class="main">
     <header class="topbar">
-      <div class="dash-caption">Dashboard <time id="dash-date"></time></div>
+      <div class="finder-caption"><button id="ai-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>AI Search</div>
+      <div class="dash-caption">Dashboard</div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
         <button class="icon-btn" data-page="messages" aria-label="Messages"><i class="fas fa-comment-dots"></i></button>
@@ -422,31 +423,41 @@
     </header>
 
     <section id="page-dashboard" class="page active" aria-labelledby="dash-title">
-      <div class="dash-finder">
-        <svg viewBox="0 0 520 220" preserveAspectRatio="none" aria-hidden="true" class="dash-waves">
-          <defs>
-            <linearGradient id="wave-ink">
-              <stop stop-color="#4c9dff" stop-opacity="0"/>
-              <stop offset=".56" stop-color="#60aeff"/>
-              <stop offset="1" stop-color="#62f6e8"/>
-            </linearGradient>
-          </defs>
-          <g stroke="url(#wave-ink)" fill="none" id="dash-lines"></g>
-        </svg>
-        <div class="dash-finder-content">
-          <div class="dash-kicker"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i><span id="dash-mode">AI Search</span></div>
-          <h1 id="dash-title">Dashboard</h1>
-          <form id="dash-search" role="search">
-            <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
-            <input id="dash-query" type="search" maxlength="500" required autocomplete="off" aria-label="Describe your search">
-            <button type="submit" aria-label="Search"><span>Search</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>
-          </form>
-          <div id="dash-shortcuts"></div>
+      <div class="dash-welcome">
+        <div>
+          <h1 id="dash-title">Welcome back</h1>
+          <div class="dash-today"><i class="far fa-calendar" aria-hidden="true"></i><time id="dash-date"></time></div>
+        </div>
+        <div id="dash-shortcuts" role="group" aria-label="Quick actions">
+          <button class="recruiter-only" data-page="ai"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>AI Search</button>
+          <button class="recruiter-only" data-page="providers"><i class="fas fa-user-doctor" aria-hidden="true"></i>Providers</button>
+          <button class="recruiter-only" data-page="data"><i class="fas fa-database" aria-hidden="true"></i>Data</button>
+          <button class="seeker-only" data-page="jobs"><i class="fas fa-briefcase" aria-hidden="true"></i>Find jobs</button>
+          <button class="seeker-only" data-page="jobai"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i>Job AI</button>
+          <button class="seeker-only" data-page="profile"><i class="fas fa-id-card" aria-hidden="true"></i>Profile</button>
         </div>
       </div>
       <div id="dash-metrics" aria-label="Overview" role="group"></div>
       <div class="dash-panels">
-        <section class="dash-panel" aria-labelledby="dash-roles">
+        <section id="dash-pipeline-panel" class="dash-panel recruiter-only" aria-labelledby="dash-pipeline-title">
+          <header><div><h2 id="dash-pipeline-title">Recruitment pipeline</h2><p>One entry per candidate in each pool</p></div>
+            <button class="dash-link" data-page="pools">Talent pools <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </header>
+          <div id="dash-pipeline" aria-live="polite"></div>
+        </section>
+        <section id="dash-replies-panel" class="dash-panel recruiter-only" aria-labelledby="dash-replies-title">
+          <header><div><h2 id="dash-replies-title">Pending follow-ups</h2><p>Awaiting your reply</p></div>
+            <button class="dash-link" data-page="messages">Inbox <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </header>
+          <div id="dash-replies" aria-live="polite"></div>
+        </section>
+        <section id="dash-activity-panel" class="dash-panel recruiter-only" aria-labelledby="dash-activity-title">
+          <header><h2 id="dash-activity-title">Recent candidate activity</h2>
+            <button class="dash-link" data-page="pools">View pools <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </header>
+          <div id="dash-activity" aria-live="polite"></div>
+        </section>
+        <section class="dash-panel dash-orders" aria-labelledby="dash-roles">
           <header><div><h2 id="dash-roles">Jobs</h2><p id="dash-org" hidden></p></div>
             <button class="dash-link" id="dash-all" data-page="jobs">View all <i class="fas fa-arrow-right" aria-hidden="true"></i></button>
           </header>
@@ -477,27 +488,48 @@
       </div>
     </section>
 
-    <section id="page-ai" class="page ai-page">
-      <div class="ai-stage" id="ai-stage">
-        <div class="ai-hero">
-          <div class="ai-hero-badge"><i class="fas fa-wand-magic-sparkles"></i>AI Search</div>
-          <h1>Who are you trying to hire?</h1>
-          <p>Describe the clinician in plain English. AI Search checks Providers and Data separately and shows which filters each source supports.</p>
+    <section id="page-ai" class="page" aria-labelledby="ai-title">
+      <div id="ai-stage">
+        <div class="finder-intro">
+          <svg class="finder-mark" viewBox="0 0 420 96" aria-hidden="true">
+            <defs>
+              <linearGradient id="finder-glow" x2=".8" y2="1">
+                <stop stop-color="#40ccff"/><stop offset=".56" stop-color="#1265ff"/><stop offset="1" stop-color="#4335cb"/>
+              </linearGradient>
+              <linearGradient id="finder-wave">
+                <stop stop-color="#4383ff" stop-opacity="0"/><stop offset=".5" stop-color="#3384ff"/><stop offset="1" stop-color="#4383ff" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="url(#finder-wave)" stroke-width=".9" id="ai-lines"></g>
+            <circle cx="210" cy="48" r="43" fill="#fff" opacity=".5"/>
+            <circle cx="210" cy="48" r="35" fill="white" stroke="#cde1ff"/>
+            <path fill="url(#finder-glow)" d="M206 27Q210 45 226 49Q210 53 206 71Q202 53 186 49Q202 45 206 27"/>
+            <path fill="#129de5" d="M225 22Q227 30 235 32Q227 34 225 42Q223 34 215 32Q223 30 225 22"/>
+            <circle cx="226" cy="63" r="3" fill="#315fed"/>
+          </svg>
+          <h1 id="ai-title">Find your next hire</h1>
+          <p>Describe a role, specialty or location. Compare matches from Providers and Data.</p>
         </div>
-        <form class="ai-search" id="ai-form">
-          <i class="fas fa-wand-magic-sparkles ai-search-icon"></i>
-          <input id="ai-input" autocomplete="off" placeholder="Try: ICU RNs near Dallas with 5+ years and resumes">
-          <button class="ai-send" id="ai-send" type="submit" aria-label="Search"><i class="fas fa-arrow-up"></i></button>
+        <form id="ai-form" role="search" aria-label="AI candidate search">
+          <textarea rows="2" maxlength="500" id="ai-input" aria-label="Describe the candidates you want to find" placeholder="Try ICU nurses in Texas with 5+ years of experience" required></textarea>
+          <div class="finder-controls">
+            <div class="finder-scope">
+              <span><i class="fas fa-user-doctor" aria-hidden="true"></i>Providers</span>
+              <span><i class="fas fa-database" aria-hidden="true"></i>Data</span>
+            </div>
+            <button id="ai-new" type="button"><i class="fas fa-plus" aria-hidden="true"></i>New search</button>
+            <button id="ai-send" type="submit"><span>Search</span><i class="fas fa-arrow-right" aria-hidden="true"></i></button>
+          </div>
         </form>
-        <button class="ai-new" id="ai-new" type="button" title="Start a fresh search"><i class="fas fa-rotate-left"></i>New search</button>
-        <div class="ai-suggestions" id="ai-suggestions">
-          <button class="ai-chip">ICU RNs in Texas with resumes</button>
-          <button class="ai-chip">PACU nurses within 50 miles of Denver</button>
-          <button class="ai-chip">CRNAs licensed in Florida</button>
-          <button class="ai-chip">Night-shift med-surg RNs, 3+ years</button>
+        <div id="ai-suggestions">
+          <h2>Try a search</h2>
+          <button type="button"><i class="fas fa-heart-pulse" aria-hidden="true"></i><span>ICU nurses in Texas with résumés</span></button>
+          <button type="button"><i class="fas fa-stethoscope" aria-hidden="true"></i><span>Cardiologists in Florida</span></button>
+          <button type="button"><i class="fas fa-person-walking" aria-hidden="true"></i><span>Physical therapists within 25 miles of 80202</span></button>
+          <button type="button"><i class="fas fa-user-nurse" aria-hidden="true"></i><span>Nurse practitioners in California</span></button>
         </div>
       </div>
-      <div class="ai-thread" id="ai-thread"></div>
+      <div id="ai-thread"></div>
     </section>
 
     <section id="page-jobai" class="page ai-page">

@@ -381,7 +381,7 @@
     toggle.querySelector("i").className = open ? "fas fa-xmark" : "fas fa-bars";
   }
 
-  function showPage(id){
+  function showPage(id, {threadId, poolId} = {}){
     setMobileMenu(false);
     // Community Feed is hidden pre-launch (read-only, seeded demo content). The
     // page, social.py API and loadFeed() are kept — remove this line and restore
@@ -410,15 +410,18 @@
     if (id === "jobs") loadJobs();
     if (id === "providers") loadProviders();
     if (id === "data") { loadData(); loadDataFacets(); }
-    if (id === "ai") setTimeout(() => { const el = $("#ai-input"); if (el) el.focus(); }, 60);
+    if (id === "ai" && !matchMedia("(pointer: coarse)").matches) $("#ai-input").focus({preventScroll:true});
     if (id === "jobai") setTimeout(() => { const el = $("#jai-input"); if (el) el.focus(); }, 60);
     if (id === "extension") loadExtensionPage();
     if (id === "profile") loadProfile();
     if (id === "community") loadFeed();
     if (id === "notifications") { loadNotifications(); refreshNotificationBadge(); startLivePagePolling(id); }
-    if (id === "messages") loadMessages();
+    if (id === "messages") loadMessages(threadId);
     if (id === "medhuntreplies") loadMyMedhuntReplies();
-    if (id === "pools") loadPools();
+    if (id === "pools"){
+      if (poolId) openPool(poolId);
+      else loadPools();
+    }
     if (id === "employer") loadEmployer();
     if (id === "orgadmin") loadOrgAdmin();
     if (id === "analytics") { loadAnalytics(); loadWebsiteLookupReport(); startLivePagePolling(id); }
@@ -1259,18 +1262,67 @@
     }).join("") : dashEmpty("bookmark", "Save a provider search",
       "Set filters in Providers and save your search to run it again here.", "Browse providers", "providers");
   }
+  const dashStages = {
+    sourced: ["Sourced", "#2368eb"], contacted: ["Contacted", "#7155cf"],
+    screening: ["Screening", "#08a0b1"], submitted: ["Submitted", "#e39a23"],
+    hired: ["Hired", "#13905d"], rejected: ["Rejected", "#b7c4da"],
+  };
+
+  function dashGreet(firstName){
+    const handle = S.user.email.split("@")[0].split(/[._+\-]/)[0];
+    const fallback = /^[a-z]{2,20}$/i.test(handle) ? handle[0].toUpperCase() + handle.slice(1) : "";
+    const name = firstName?.trim() || fallback;
+    $("#dash-title").textContent = name ? `Welcome back, ${name}` : "Welcome back";
+  }
+
+  function dashPipeline(stages){
+    const rows = Object.entries(dashStages).map(([key, [label, color]]) =>
+      ({label, color, count:stages[key] || 0}));
+    const total = rows.reduce((n, row) => n + row.count, 0);
+    if (!total) return dashEmpty("layer-group", "Build your pipeline",
+      "Add candidates to a talent pool to see how each shortlist is progressing.", "Open talent pools", "pools");
+    let angle = 0;
+    const slices = [], legend = [];
+    for (const {label,color,count} of rows){
+      const start = angle, size = count / total * 360;
+      angle += size;
+      const gap = count === total ? 0 : Math.min(1.5, size / 6);
+      if (count) slices.push(`${color} ${start}deg ${angle - gap}deg, white ${angle - gap}deg ${angle}deg`);
+      legend.push(`<li><span style="background:${color}"></span>${label}
+        <b>${count.toLocaleString()}</b><small>${(size / 3.6).toLocaleString(undefined,{maximumFractionDigits:1})}%</small></li>`);
+    }
+    return `<div class="dash-breakdown">
+      <div class="dash-ring" style="background:conic-gradient(${slices.join(",")})">
+        <div><strong>${total.toLocaleString()}</strong><span>Pool entries</span></div>
+      </div>
+      <ul aria-label="Pool entries by stage">${legend.join("")}</ul>
+    </div>`;
+  }
+
+  function dashPerson(row, activity){
+    const name = row.name || "Candidate";
+    const letters = name.split(/\s+/).slice(0,2).map(s => s[0]).join("").toUpperCase();
+    const destination = activity ? `data-dash-pool="${esc(row.pool_id)}"` : `data-dash-thread="${esc(row.thread_id)}"`;
+    const detail = activity ? row.pool_name : row.job_title || "Candidate message";
+    const iso = activity ? row.updated_at : row.received_at;
+    const stage = dashStages[row.stage];
+    const badge = activity && stage ? `<span class="dash-stage" data-stage="${esc(row.stage)}">${stage[0]}</span>` : "";
+    return `<button class="dash-person" ${destination}>
+      <span class="dash-initials" aria-hidden="true">${esc(letters)}</span>
+      <span class="dash-copy"><strong>${esc(name)}</strong><small>${esc(detail)}</small></span>
+      ${badge}<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(shortTime(iso))}</time>
+      ${activity ? "" : '<i class="fas fa-reply" aria-hidden="true"></i>'}
+    </button>`;
+  }
+
   function loadDashboard(){
     if (S.activePage !== "dashboard") return;
     const seq = ++dashboardRequest;
     const rec = isRecruiter();
     const current = () => seq === dashboardRequest && S.activePage === "dashboard";
-    $("#dash-date").textContent = new Date().toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric"});
-    $("#dash-mode").textContent = rec ? "AI Search" : "Job AI";
-    $("#dash-title").textContent = rec ? "Who are you looking for?" : "What’s your next role?";
-    $("#dash-query").placeholder = rec ? "ICU nurses in Texas" : "Travel RN jobs in CA";
-    $("#dash-shortcuts").innerHTML = rec
-      ? '<button data-page="providers"><i class="fas fa-user-doctor" aria-hidden="true"></i>Browse Providers</button><button data-page="data"><i class="fas fa-database" aria-hidden="true"></i>Explore Data</button>'
-      : '<button data-page="jobs"><i class="fas fa-briefcase" aria-hidden="true"></i>Browse jobs</button><button data-page="profile"><i class="fas fa-id-card" aria-hidden="true"></i>Edit profile</button>';
+    const today = new Date();
+    $("#dash-date").textContent = today.toLocaleDateString(undefined, {weekday:"long", month:"long", day:"numeric", year:"numeric"});
+    dashGreet(S.profile?.first_name);
     $("#dash-roles").textContent = rec ? "Open job orders" : "Jobs for you";
     $("#dash-org").hidden = true;
     $("#dash-all").hidden = false;
@@ -1282,7 +1334,7 @@
     $("#dash-saved").innerHTML = loading(rec ? "Loading searches…" : "Loading saved jobs…");
     const metrics = rec ? [
       ["Open job orders","briefcase","employer"], ["Contacts revealed","unlock","credits"],
-      ["Talent pools","layer-group","pools"], ["Conversations","comments","messages"],
+      ["Shortlisted candidates","user-check","pools"], ["Unread messages","comments","messages"],
     ] : [
       ["Open jobs","briefcase","jobs"], ["Applications","paper-plane","applications"],
       ["Saved jobs","bookmark","saved"], ["Profile complete","user-check","profile"],
@@ -1294,6 +1346,11 @@
         <span class="dash-symbol"><i class="fas fa-${icon}" aria-hidden="true"></i></span>
         <span><b aria-label="Loading">…</b><small>${label}</small></span>
         <i class="fas fa-chevron-right" aria-hidden="true"></i></button>`).join("");
+    if (rec){
+      const tiles = $$("#dash-metrics button");
+      tiles[1].title = "Distinct records you’ve revealed across MedHunt";
+      tiles[2].title = "Unique candidates in your pools with at least one active stage";
+    }
     const stat = (index, value, suffix = "") => {
       values[index] = value;
       // When a recruiter has no activity yet, lead with the setup actions.
@@ -1328,11 +1385,35 @@
             d.employer ? "Post a job order to start sourcing candidates." : "Create your organization before posting your first job order.",
             d.employer ? "Open job orders" : "Get started", "employer");
       }, () => { stat(0, null); unavailable(); });
-      read("/api/analytics/sourcing?days=30&include_directory=false", a => {
-        stat(1, a.contacts.released_total);
-        stat(2, a.pools.pools);
-        stat(3, a.messaging.threads);
-      }, () => [1,2,3].forEach(i => stat(i, null)));
+      const pipeline = $("#dash-pipeline"), activity = $("#dash-activity"), replies = $("#dash-replies");
+      pipeline.innerHTML = loading("Loading pipeline…");
+      replies.innerHTML = loading("Checking conversations…");
+      activity.innerHTML = loading("Loading updates…");
+      const panels = $("#page-dashboard .dash-panels");
+      panels.classList.remove("dash-no-pools", "dash-no-replies");
+      refreshUnreadBadge().then(count => { if (current()) stat(3, count); });
+      read("/api/analytics/recruiter-dashboard", d => {
+        dashGreet(d.first_name);
+        stat(1, d.contacts);
+        stat(2, d.shortlisted);
+        pipeline.innerHTML = dashPipeline(d.by_stage);
+        activity.innerHTML = d.activity.map(r => dashPerson(r, true)).join("");
+        panels.classList.toggle("dash-no-pools", !d.activity.length);
+      }, () => {
+        stat(1, null);
+        stat(2, null);
+        panels.classList.add("dash-no-pools");
+        pipeline.innerHTML = dashEmpty("circle-exclamation", "Couldn’t load your pipeline",
+          "Pool activity and contact totals are unavailable.", "Retry", "dashboard");
+      });
+      read("/api/messages/awaiting-reply", d => {
+        panels.classList.toggle("dash-no-replies", !d.items.length);
+        replies.innerHTML = d.items.length ? d.items.map(r => dashPerson(r, false)).join("")
+          : dashEmpty("circle-check", "You’re caught up", "No candidate conversations are waiting for a reply.", "Open messages", "messages");
+      }, () => {
+        replies.innerHTML = dashEmpty("circle-exclamation", "Couldn’t load follow-ups",
+          "Try again or check your inbox.", "Retry", "dashboard");
+      });
       return;
     }
     stat(3, S.profile?.completion_score, "%");
@@ -3511,115 +3592,207 @@
     }
   }
   // --- AI Search (full-page natural-language candidate search) ------------
-  // Search the same NPI directory used by the Providers tab.
-  const AI_TABLE_HEAD =
-    "<tr><th class=\"th-check\"></th><th>Provider</th><th>Credential</th><th>Specialty</th>"
-    + "<th>Taxonomy code</th><th>Location</th><th>NPI status</th><th>Contact</th></tr>";
-  function aiResultsTable(items){
-    return `<div class="table-wrap"><table class="table"><thead>${AI_TABLE_HEAD}</thead>`
-      + `<tbody>${items.map(providerRow).join("")}</tbody></table></div>`;
+  // Each source has its own filter vocabulary and only returns a preview.
+  const aiSources = [
+    {key:"providers", label:"Providers", icon:"user-doctor", endpoint:"/api/provider-directory/copilot"},
+    {key:"data", label:"Data", icon:"database", endpoint:"/api/data-directory/copilot"},
+  ];
+  function aiFilterChips(f){
+    const labels = [
+      f.q, f.category, f.specialty_text || f.specialty, f.state_code,
+      f.zip || f.zip_code, f.radius_mi && `${f.radius_mi} mi`,
+      f.resume && (f.resume === "with" ? "With résumé" : "Without résumé"),
+      f.contact === "with" && "Contact available",
+      f.min_experience != null && `${f.min_experience}+ years`,
+      f.max_experience != null && `Up to ${f.max_experience} years`,
+    ];
+    return [...new Set(labels.filter(Boolean))].map(t => `<span>${esc(t)}</span>`).join("");
   }
-  const AI_DATA_TABLE_HEAD =
-    '<tr><th></th><th>Name</th><th>Credential / profession</th><th>Specialty</th>'
-    + '<th>Category</th><th>Location</th><th>Source</th><th>Resume</th><th>Contact</th></tr>';
-  function aiDataResultsTable(items){
-    items.forEach(p => S.aiDataCards.set(p.source_record_key, p));
-    return `<div class="table-wrap"><table class="table"><thead>${AI_DATA_TABLE_HEAD}</thead>`
-      + `<tbody>${items.map(dataRow).join("")}</tbody></table></div>`;
+  function aiResultsTable(key, items){
+    const data = key === "data";
+    if (data) items.forEach(p => S.aiDataCards.set(p.source_record_key, p));
+    const rows = items.map(p => data ? renderDataRow(p, true) : aiProviderRow(p));
+    return `<table class="finder-table" aria-label="${data ? "Data" : "Provider"} matches">
+      <thead><tr><th>Candidate</th><th>Specialty</th><th>Location</th>
+        <th>${data ? "Résumé" : "NPI status"}</th><th>Contact</th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table>`;
   }
-  // Re-render any AI result row for a profile whose contact was just revealed.
+  function aiProviderRow(p){
+    S.providerCards.set(p.npi, p);
+    const name = [p.first_name, p.middle_name, p.last_name].filter(Boolean).map(formatProviderNamePart).join(" ");
+    const loc = [formatProviderNamePart(p.city), p.state_code, p.zip_code].filter(Boolean).join(", ");
+    return `<tr data-row="${esc(p.npi)}">
+      <td><div class="cell-user"><input type="checkbox" class="row-check" data-pick="${esc(p.npi)}" ${S.selected.has(p.npi) ? "checked" : ""} aria-label="Select ${esc(name)} in Providers">
+        <span class="avatar" aria-hidden="true">${esc(initials(p.first_name,p.last_name))}</span>
+        <div><div class="cell-name">${esc(name || "Name unavailable")}</div>
+        <div class="cell-sub">NPI ${esc(p.npi)}</div></div></div></td>
+      <td>${esc(p.specialty || "Not listed")}<div class="cell-sub">${esc([p.credential,p.taxonomy_code].filter(Boolean).join(" · "))}</div></td>
+      <td>${esc(loc || "Not listed")}</td>
+      <td><span class="finder-status ${p.status === "ACTIVE" ? "active" : ""}">${esc(p.status === "ACTIVE" ? "Active" : p.status || "Unknown")}</span></td>
+      <td>${directoryContactCell(p)}</td></tr>`;
+  }
   function refreshAiCard(id){
     const p = S.providerCards.get(id);
     if (!p) return;
-    $$(`#ai-thread tr[data-row="${id}"]`).forEach(row => {
-      const tmp = document.createElement("tbody");
-      tmp.innerHTML = providerRow(p);
-      row.replaceWith(tmp.firstElementChild);
+    $$("#ai-thread tr[data-row]").forEach(row => {
+      if (row.dataset.row === id) row.lastElementChild.innerHTML = directoryContactCell(p);
     });
   }
-  async function aiSearch(message){
+  function aiSourceResults(section, source, r){
+    const {label, key} = source;
+    const items = r.items || [], filters = r.filters || {};
+    const chips = aiFilterChips(filters);
+    const isData = key === "data";
+    // Only link to a directory when it can reproduce every applied filter.
+    const transferable = isData ? filters.min_experience == null && filters.max_experience == null
+                                : !filters.specialty_text && (!filters.zip || filters.radius_mi != null);
+    const notes = (r.unsupported || []).join(", ").replace("resume availability", "résumé availability");
+    const warning = notes ? `${label} can’t filter by ${notes}.` : (!r.unsupported ? r.answer : "");
+    section.innerHTML = `${chips ? `<div class="finder-filters"><b>Applied filters</b>${chips}</div>` : ""}
+      ${warning ? `<p class="finder-warning"><i class="fas fa-circle-info" aria-hidden="true"></i>${esc(warning)}</p>` : ""}
+      ${items.length ? aiResultsTable(key, items) :
+        `<div class="finder-empty"><i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+          <h3>${chips ? `No matches in ${label}` : "Add a search detail"}</h3>
+          <p>${chips ? "Try a different location or start a broader search." : "Include a profession, specialty, state or ZIP code."}</p></div>`}
+      ${items.length ? `<footer><span>${r.has_next ? "Showing the first " : "Showing "}${items.length}${items.length === 1 ? " match" : " matches"}</span>
+        ${r.has_next && transferable ? `<button class="finder-link">View more in ${label} <i class="fas fa-arrow-right" aria-hidden="true"></i></button>`
+          : r.has_next ? "Refine your search to narrow the list." : ""}</footer>` : ""}`;
+    const more = section.querySelector(".finder-link");
+    if (more) more.onclick = () => {
+      if (isData) copilotApplyToData(filters);
+      else copilotApplyToDirectory(filters);
+      window.scrollTo(0, 0);
+    };
+    if (isData && items.length) restoreDataLookupStatuses(items);
+  }
+  function aiBusy(busy){
+    S.aiBusy = busy;
+    $("#ai-send").disabled = busy;
+    $("#ai-send span").textContent = busy ? "Searching…" : $("#page-ai").classList.contains("has-results") ? "Refine" : "Search";
+  }
+  async function aiSearch(message, previous = S.aiContext || {}){
     message = (message || "").trim();
     if (!message || S.aiBusy) return;
-    // A query typed from the hero (no results on screen yet — e.g. right after
-    // "New search") is a fresh search: never inherit a previous conversation's
-    // filters. Refinement only applies once results are already showing.
-    const fresh = !$("#page-ai").classList.contains("has-results")
-               || !$("#ai-thread").children.length;
-    if (fresh) S.aiContext = null;
-    S.aiBusy = true;
-    $("#page-ai").classList.add("has-results");   // collapse hero → compact top bar
-    $("#ai-input").value = "";
-    const thread = $("#ai-thread");
-    const turn = document.createElement("div");
-    turn.className = "ai-turn";
-    turn.innerHTML = `<div class="ai-q">${esc(message)}</div>
-      <div class="ai-answer"><i class="fas fa-wand-magic-sparkles ai-spark"></i>
-        <div class="ai-answer-body">Searching<span class="copilot-dots"><i></i><i></i><i></i></span></div></div>`;
-    thread.appendChild(turn);
-    turn.scrollIntoView({behavior:"smooth", block:"start"});
-    const body = turn.querySelector(".ai-answer-body");
-    const previous = S.aiContext || {};
-    S.aiContext = {providers:previous.providers || {}, data:previous.data || {}};
-    const searchSource = async (label, endpoint, context, renderTable, applyMore) => {
-      const section = document.createElement("section");
-      section.className = "ai-source";
-      section.innerHTML = `<h3>${label}</h3><p class="muted">Searching…</p>`;
-      turn.appendChild(section);
+    const page = $("#page-ai"), thread = $("#ai-thread");
+    const last = thread.firstElementChild;
+    if (last) {
+      last.open = false;
+      last.querySelectorAll(".finder-retry").forEach(button => button.remove());
+    }
+    page.classList.add("has-results");
+    const input = $("#ai-input");
+    input.value = "";
+    input.placeholder = "Refine these results, e.g. only in Florida";
+    input.setAttribute("aria-label", "Refine your search");
+    aiBusy(true);
+    const turn = document.createElement("details");
+    turn.open = true;
+    turn.className = "finder-turn";
+    turn.innerHTML = `<summary><i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+      <span>${esc(message)}</span><i class="fas fa-chevron-down" aria-hidden="true"></i></summary>
+      <div class="finder-switch" role="group" aria-label="Result source">
+        ${aiSources.map(s => `<button data-source-key="${s.key}"><i class="fas fa-${s.icon}" aria-hidden="true"></i>
+          ${s.label}<span aria-live="polite">…</span></button>`).join("")}
+      </div>
+      ${aiSources.map(s => `<section aria-label="${s.label}" data-results="${s.key}">${loading("Searching " + s.label + "…")}</section>`).join("")}`;
+    thread.prepend(turn);
+    window.scrollTo(0,0);
+    const choose = key => {
+      turn.querySelectorAll("[data-source-key]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sourceKey === key)));
+      turn.querySelectorAll("[data-results]").forEach(el => el.hidden = el.dataset.results !== key);
+    };
+    const preferred = last?.querySelector('[aria-pressed="true"]')?.dataset.sourceKey;
+    choose(preferred || "providers");
+    let picked = !!preferred;
+    turn.querySelectorAll("[data-source-key]").forEach(b => b.onclick = () => {
+      picked = true;
+      choose(b.dataset.sourceKey);
+    });
+    const context = {};
+    S.aiContext = context;
+    // A reset invalidates outstanding responses, including their busy state.
+    const current = () => S.aiContext === context && turn.isConnected;
+    const run = async source => {
+      const {key, endpoint, label} = source;
+      const section = turn.querySelector(`[data-results="${key}"]`);
+      const badge = turn.querySelector(`[data-source-key="${key}"] span`);
+      if (previous[key] === null){
+        context[key] = null;
+        badge.textContent = "Skipped";
+        section.innerHTML = '<p class="finder-warning">The previous search failed here. Start a new search to include this source.</p>';
+        return;
+      }
       try {
-        const r = await post(endpoint, {message, context});
-        S.aiContext[label.toLowerCase()] = r.filters || {};
-        section.querySelector("p").textContent = r.answer || "Search complete.";
-        const items = r.items || [];
-        if (items.length){
-          const results = document.createElement("div");
-          results.className = "ai-results";
-          results.innerHTML = renderTable(items);
-          section.appendChild(results);
-          if (label === "Data") restoreDataLookupStatuses(items);
-          if (r.has_next && (label !== "Providers" || !r.filters?.specialty_text)
-              && !(label === "Data" && (r.filters?.min_experience != null || r.filters?.max_experience != null))){
-            const more = document.createElement("button");
-            more.className = "ai-viewall";
-            more.textContent = `View more in ${label}`;
-            more.onclick = () => applyMore(r.filters || {});
-            section.appendChild(more);
-          }
-        }
-        return true;
+        const r = await post(endpoint, {message, context:previous[key] || {}});
+        if (!current()) return;
+        aiSourceResults(section, source, r);
+        context[key] = r.filters || {};
+        const count = r.items?.length || 0;
+        badge.textContent = String(count) + (r.has_next ? "+" : "");
+        if (!picked && count) { choose(key); picked = true; }
       } catch(e) {
-        section.querySelector("p").textContent = e.status === 403
-          ? `${label} is available to recruiter accounts.`
-          : `${label} search is temporarily unavailable. Try again.`;
-        return false;
+        if (!current()) return;
+        context[key] = null;
+        badge.textContent = "Unavailable";
+        section.innerHTML = `<div class="finder-empty" role="alert"><h3>${label} unavailable</h3>
+          ${e.status === 403 ? "A recruiter account is required." :
+            '<p>We couldn’t complete this search.</p><button class="finder-link finder-retry" disabled>Try again</button>'}</div>`;
+        const retry = section.querySelector(".finder-retry");
+        if (retry) retry.onclick = async () => {
+          if (S.aiBusy || !current()) return;
+          aiBusy(true);
+          badge.textContent = "…";
+          section.innerHTML = loading("Searching " + label + "…");
+          await run(source);
+          if (current()) finish();
+        };
       }
     };
-    const results = await Promise.all([
-      searchSource("Providers", "/api/provider-directory/copilot", previous.providers || {},
-                   aiResultsTable, copilotApplyToDirectory),
-      searchSource("Data", "/api/data-directory/copilot", previous.data || {},
-                   aiDataResultsTable, copilotApplyToData),
-    ]);
-    body.textContent = results.some(Boolean) ? "Results from Providers and Data" :
-      "Both searches are temporarily unavailable. Please try again.";
-    $("#ai-input").placeholder = "Refine your search — e.g. only in California, with 10+ years";
-    S.aiBusy = false;
-    $("#ai-input").focus();
+    const finish = () => {
+      aiBusy(false);
+      if (!picked && context.providers === null && context.data) choose("data");
+      turn.querySelectorAll(".finder-retry").forEach(b => b.disabled = false);
+      if (aiSources.every(s => context[s.key] === null)){
+        input.placeholder = "Start another search";
+        $("#ai-send span").textContent = "Search";
+      }
+    };
+    await Promise.all(aiSources.map(run));
+    if (current()) finish();
   }
   function aiNewSearch(){
     S.aiContext = null;
     S.aiDataCards.clear();
-    $("#ai-thread").innerHTML = "";
-    $("#page-ai").classList.remove("has-results");   // back to the centered hero
-    $("#ai-input").value = "";
-    $("#ai-input").placeholder = "e.g. ICU nurses in California with 10+ years of experience";
-    $("#ai-input").focus();
+    $("#ai-thread").replaceChildren();
+    $("#page-ai").classList.remove("has-results");
+    aiBusy(false);
+    const input = $("#ai-input");
+    input.value = "";
+    input.placeholder = "Try ICU nurses in Texas with 5+ years of experience";
+    input.setAttribute("aria-label", "Describe the candidates you want to find");
+    input.focus({preventScroll:true});
+    window.scrollTo(0,0);
   }
   function wireAi(){
-    const form = $("#ai-form");
-    if (!form) return;
-    form.addEventListener("submit", e => { e.preventDefault(); aiSearch($("#ai-input").value); });
-    $$("#ai-suggestions .ai-chip").forEach(c => c.onclick = () => aiSearch(c.textContent));
+    const form = $("#ai-form"), input = $("#ai-input");
+    $("#ai-lines").innerHTML = Array.from({length:18}, (_, i) =>
+      `<path opacity="${.18 + .02*i}" d="M0 48 C90 ${120-i*7} 122 ${-40+i*10} 210 48 S330 ${-16+i*8} 420 48"/>`
+    ).join("");
+    form.onsubmit = e => {
+      e.preventDefault();
+      if (!input.value.trim()) return input.focus();
+      if (S.aiContext && aiSources.every(s => S.aiContext[s.key] === null)) return aiSearch(input.value, {});
+      aiSearch(input.value);
+    };
+    input.onkeydown = e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing){
+        e.preventDefault();
+        if (!S.aiBusy) form.requestSubmit();
+      }
+    };
+    $$("#ai-suggestions button").forEach(b => b.onclick = () => aiSearch(b.textContent));
     $("#ai-new").onclick = aiNewSearch;
+    $("#ai-home").onclick = () => showPage("dashboard");
     const fab = $("#copilot-fab");
     if (fab) fab.onclick = () => showPage("ai");
   }
@@ -3724,7 +3897,11 @@
     set("#provider-specialty", s.specialty);
     set("#provider-zip", s.zip);
     const radius = $("#provider-radius");
-    if (radius) radius.disabled = !/^\\d{5}$/.test(s.zip || "");
+    if (radius){
+      radius.value = s.radius_mi || "25";
+      radius.disabled = !/^\d{5}$/.test(s.zip || "");
+      radius.dispatchEvent(new Event("input"));
+    }
   }
   function copilotApplyToDirectory(filters){
     applyCopilotFilters(filters);
@@ -3751,8 +3928,15 @@
         control.value = S.dataFilters[key];
       }
     }
+    const radius = $("#data-radius");
+    radius.value = S.dataFilters.radius_mi || "25";
+    radius.disabled = !S.dataFilters.zip_code;
+    radius.closest(".radius-control").classList.toggle("is-disabled", radius.disabled);
+    radius.dispatchEvent(new Event("input"));
+    $("#data-radius-hint").textContent = radius.disabled
+      ? "Enter a ZIP code above to enable distance filtering."
+      : "Radius is measured from the ZIP code above.";
     showPage("data");
-    loadDataSpecialties();
   }
 
   // --- Get Extension page -------------------------------------------------
@@ -4307,27 +4491,23 @@
         mobileMenu?.focus();
       }
     });
-    // The line illustration scales with the banner and never receives input.
-    $("#dash-lines").innerHTML = Array.from({length:34}, (_, i) =>
-      `<path opacity="${0.18 + i * 0.011}" d="M0 ${136 + 3*i} C170 ${190 - 6*i} 234 ${-145 + 13*i} 360 ${89 + 3*i} S486 ${82 - 3*i} 550 ${-30 + 2*i}"/>`
-    ).join("");
-    $("#dash-search").onsubmit = e => {
-      e.preventDefault();
-      const query = $("#dash-query");
-      const message = query.value.trim();
-      if (!message) return query.focus();
-      const rec = isRecruiter();
-      if (rec ? S.aiBusy : S.jaiBusy) return toast("Please wait for your current search to finish.");
-      query.value = "";
-      showPage(rec ? "ai" : "jobai");
-      if (rec) { aiNewSearch(); aiSearch(message); }
-      else { jobAiNew(); jobAiSearch(message); }
-    };
     $("#dash-saved-all").onclick = e => {
       const button = e.currentTarget;
       setDashSavedCount(Number(button.dataset.count), button.getAttribute("aria-expanded") !== "true");
     };
     $("#page-dashboard").addEventListener("click", e => {
+      const reply = e.target.closest("[data-dash-thread]");
+      if (reply){
+        showPage("messages", {threadId:reply.dataset.dashThread});
+        window.scrollTo(0, 0);
+        return;
+      }
+      const entry = e.target.closest("[data-dash-pool]");
+      if (entry){
+        showPage("pools", {poolId:entry.dataset.dashPool});
+        window.scrollTo(0, 0);
+        return;
+      }
       const saved = e.target.closest("[data-dash-search]");
       if (saved) return applySavedSearch(saved.dataset.dashSearch);
       const target = e.target.closest("[data-page]");
@@ -4849,6 +5029,7 @@
       if (!el) return;
       el.textContent = d.unread > 99 ? "99+" : String(d.unread || "");
       el.classList.toggle("hidden", !d.unread);
+      return d.unread;
     } catch(e) { /* badge is cosmetic — never break the page for it */ }
   }
 
@@ -5115,8 +5296,9 @@
     if (S.livePagePoll){ clearInterval(S.livePagePoll); S.livePagePoll = null; }
   }
 
-  function loadMessages(){
-    loadThreads();
+  function loadMessages(threadId){
+    if (threadId) openThread(threadId);
+    else loadThreads();
     startMessagePolling();
   }
 
@@ -6561,8 +6743,10 @@
   }
   function togglePick(id, on){
     if (on) S.selected.add(id); else S.selected.delete(id);
-    const row = document.querySelector(`tr[data-row="${id}"]`);
-    if (row) row.classList.toggle("is-selected", on);
+    $$(`[data-pick="${CSS.escape(id)}"]`).forEach(box => {
+      box.checked = on;
+      box.closest("tr")?.classList.toggle("is-selected", on);
+    });
     renderBulkBar();
     renderProviderBulkActions();
   }
@@ -6604,7 +6788,8 @@
       select.value = selected;
     }
   }
-  function dataRow(p){
+  function dataRow(p){ return renderDataRow(p, false); }
+  function renderDataRow(p, inSearch){
     const unlocked = S.dataUnlocked.get(p.provider_id);
     const lookup = S.dataLookupJobs.get(p.source_record_key);
     const nameLocked = !unlocked?.name && !(lookup?.status === "completed" && lookup.name);
@@ -6633,6 +6818,18 @@
           ? `<button class="btn ghost small" data-data-resume="${esc(p.provider_id)}">${documentLabel}</button>`
           : `<span class="muted">Reveal to view</span>`)
       : '<span class="cell-none">No résumé</span>';
+    if (inSearch){
+      const type = p.record_type === "license" ? "License" : p.record_type === "extension" ? "Extension" : "Profile";
+      const detail = [type, p.npi_number && `NPI ${p.npi_number}`].filter(Boolean).join(" · ");
+      return `<tr data-data-key="${esc(p.source_record_key)}">
+        <td><div class="cell-user"><input type="checkbox" class="data-row-check" data-data-pick="${esc(p.source_record_key)}" ${S.dataSelected.has(p.source_record_key) ? "checked" : ""} aria-label="Select ${esc(name)} in Data">
+          <div><div class="cell-name">${esc(name)}${nameLocked ? '<i class="fas fa-lock name-lock" aria-label="Full name locked"></i>' : ""}</div>
+          <div class="cell-sub">${esc(detail)}</div></div></div></td>
+        <td>${esc(p.specialty || p.job_category || "Not listed")}
+          <div class="cell-sub">${esc(p.credential || p.profession || p.license_type)}</div></td>
+        <td>${esc(loc || "Not listed")}</td><td>${resume}</td><td>${contact}</td>
+      </tr>`;
+    }
     return `<tr data-data-key="${esc(p.source_record_key)}"><td><input class="data-row-check" type="checkbox" data-data-pick="${esc(p.source_record_key)}" ${S.dataSelected.has(p.source_record_key) ? "checked" : ""} aria-label="Select ${esc(name)}"></td><td><div class="cell-name">${esc(name)}${nameLocked ? '<i class="fas fa-lock name-lock" title="Reveal contact to see the full name" aria-label="Full name locked"></i>' : ""}</div>${p.npi_number ? `<div class="cell-sub">NPI ${esc(p.npi_number)}</div>` : ""}</td>
       <td>${esc(p.credential || p.profession || p.license_type) || "—"}</td>
       <td>${esc(p.specialty) || "—"}</td><td>${esc(p.job_category) || "—"}</td>
@@ -6755,7 +6952,7 @@
       const item = S.aiDataCards.get(row.dataset.dataKey);
       if (!item) return;
       const body = document.createElement("tbody");
-      body.innerHTML = dataRow(item);
+      body.innerHTML = renderDataRow(item, true);
       row.replaceWith(body.firstElementChild);
     });
   }
@@ -6769,6 +6966,7 @@
     refreshAiDataRows();
   }
   function renderDataBulkActions(){
+    $$("[data-data-pick]").forEach(box => { box.checked = S.dataSelected.has(box.dataset.dataPick); });
     const count = S.dataSelected.size;
     $("#data-bulk-count").textContent = count ? `${count} selected` : "";
     $("#data-bulk-clear").classList.toggle("hidden", !count);
@@ -6847,6 +7045,7 @@
     if (!npis.length || npis.length > 20) return toast("Select between 1 and 20 providers.", {kind:"err"});
     npis.forEach(npi => {
       S.directoryContacts.set(npi, {status:"queued"});
+      refreshAiCard(npi);
       const row = S.providerLastData && S.providerLastData.items.find(p => p.npi === npi);
       if (row) renderProviderPage(S.providerLastData);
     });
@@ -6858,6 +7057,7 @@
       const jobs = queued.jobs || [];
       if (!jobs.length) throw new Error("No contact searches were queued.");
       jobs.forEach(job => S.directoryContacts.set(job.npi, job));
+      npis.forEach(refreshAiCard);
       if (S.providerLastData) renderProviderPage(S.providerLastData);
       toast(`${jobs.length} contact search${jobs.length === 1 ? "" : "es"} added to the queue. You can keep working.`,
         {title:"Contact search queued", kind:"info", ms:10000});
@@ -6874,6 +7074,7 @@
           if (job.status === "completed") hasCompleted = true;
           if (!["queued","processing"].includes(job.status)) remaining.delete(job.job_id);
         }
+        npis.forEach(refreshAiCard);
         if (S.providerLastData) renderProviderPage(S.providerLastData);
       }
       if (jobs.length === 1){
@@ -6894,6 +7095,7 @@
       if (hasCompleted) refreshCredits();
     } catch(e){
       npis.forEach(npi => S.directoryContacts.set(npi, {status:"failed", detail:e.message || "Lookup failed. Try again."}));
+      npis.forEach(refreshAiCard);
       if (S.providerLastData) renderProviderPage(S.providerLastData);
       toast(e.message || "Could not queue contact searches. Try again.", {title:"Lookup failed", kind:"err"});
     }
@@ -7256,7 +7458,7 @@
         try { await del(`/api/pools/${b.dataset.poolDel}`); loadPools(); }
         catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
       });
-    } catch(e) { box.innerHTML = errorState("Could not load talent pools"); }
+    } catch(e) { if (seq === S.poolsReq) box.innerHTML = errorState("Could not load talent pools"); }
   }
 
   function poolMemberRow(m){
@@ -7314,11 +7516,13 @@
     } catch(e){ toast(e.message || "Could not email the pool.", {kind:"err"}); }
   }
   async function openPool(poolId, stage=""){
+    const seq = ++S.poolsReq;
     S.activePool = poolId; S.poolStage = stage;
     const box = $("#pools-body");
     box.innerHTML = loading("Loading pool...");
     try {
       const d = await get(`/api/pools/${poolId}/members${stage ? `?stage=${stage}` : ""}`);
+      if (seq !== S.poolsReq) return;
       const p = d.pool;
       const listed = (S.pools || []).find(x => x.pool_id === poolId);
       const poolJob = p.job_title || (listed && listed.job_title) || null;
@@ -7368,6 +7572,7 @@
       });
       // [data-resume] is handled by the global click listener in wire().
     } catch(e) {
+      if (seq !== S.poolsReq) return;
       console.error("openPool failed", e);
       box.innerHTML = errorState("Could not load this pool");
     }
@@ -7537,7 +7742,7 @@
     S.searches = null;
     showPage(initial);
     handlePurchaseReturn();
-    refreshUnreadBadge();
+    if (S.activePage !== "dashboard" || !isRecruiter()) refreshUnreadBadge();
     refreshNotificationBadge();
     refreshCredits();
     if (isRecruiter()){

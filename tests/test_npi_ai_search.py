@@ -26,8 +26,17 @@ class NpiAiSearchTests(unittest.TestCase):
         self.assertIn("years of experience", ignored)
 
     def test_resume_request_is_disclosed_as_unsupported(self):
-        _filters, ignored = _copilot_directory_filters("ICU nurses with resumes")
+        filters, ignored = _copilot_directory_filters("ICU nurses with resumes")
+        self.assertEqual(filters["specialty_text"], "critical care")
+        self.assertEqual(filters["q"], "registered nurse")
         self.assertIn("resume availability", ignored)
+
+    def test_resume_follow_up_keeps_original_role_and_specialty(self):
+        prior, _ = _copilot_directory_filters("ICU nurses in Texas")
+        for text in ("with résumés", "without a CV", "with resumes"):
+            filters, ignored = _copilot_directory_filters(text, prior)
+            self.assertEqual(filters, prior)
+            self.assertIn("resume availability", ignored)
 
     def test_state_code_does_not_pollute_specialty_search(self):
         filters, _ = _copilot_directory_filters("hematology in NM")

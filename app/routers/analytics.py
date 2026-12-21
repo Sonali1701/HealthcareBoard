@@ -659,6 +659,74 @@ def conversation_table(user: CurrentUser, db: DbSession):
 # has none of. What a recruiter here actually does is reveal contacts, build
 # pools, run match jobs and message people — so measure that instead.
 
+def _dashboard_contact_count(db: DbSession, uid: str) -> int:
+    """Count revealed records, ignoring repeat reveals and failed lookups."""
+    from sqlalchemy import literal, union
+    from ..models import RecoveredDataContactLookupJob
+    from .profiles import RELEASE_ACTION
+
+    def releases(action, prefix):
+        return select((literal(prefix) + AuditLog.entity_id).label("key")).where(
+            AuditLog.actor_user_id == uid, AuditLog.action == action,
+            AuditLog.entity_id.is_not(None))
+
+    data = RecoveredDataContactLookupJob
+    directory = ProviderDirectoryContactLookupJob
+    records = union(
+        releases(RELEASE_ACTION, "provider:"),
+        releases("extension_contact_released", "extension:"),
+        releases("recovered_data_contact_released", "profile:"),
+        select(data.source_record_key).where(
+            data.requester_user_id == uid, data.status == "completed", data.found.is_(True)),
+        select(literal("npi:") + directory.npi).where(
+            directory.requester_user_id == uid, directory.status == "completed",
+            directory.found.is_(True)),
+    ).subquery()
+    return db.scalar(select(func.count()).select_from(records)) or 0
+
+
+@router.get("/recruiter-dashboard")
+def recruiter_dashboard(user: CurrentUser, db: DbSession):
+    """Personal shortlist totals and four recent pool updates without résumé or contact data."""
+    from ..models import TalentPool, TalentPoolMember as Member
+    from ..models.enums import UserRole
+    from .profiles import _masked_name, _released_profile_ids
+
+    if user.role not in (UserRole.recruiter, UserRole.employer, UserRole.admin):
+        raise HTTPException(status_code=403, detail="Recruiter access required")
+
+    uid = user.user_id
+    owned = select(TalentPool.pool_id).where(TalentPool.owner_user_id == uid)
+    stages = dict(db.execute(
+        select(Member.stage, func.count()).where(Member.pool_id.in_(owned))
+        .group_by(Member.stage)
+    ).all())
+    # Different roles can have different stages for one candidate. The chart
+    # counts entries, while the shortlist counts each active profile only once.
+    active = db.scalar(select(func.count(func.distinct(Member.profile_id))).where(
+        Member.pool_id.in_(owned), Member.stage.notin_(("hired", "rejected"))))
+    rows = db.execute(
+        select(Member.profile_id, Member.stage, Member.pool_id, Member.updated_at,
+               TalentPool.name.label("pool_name"), Profile.first_name, Profile.last_name,
+               Profile.user_id)
+        .join(TalentPool, TalentPool.pool_id == Member.pool_id)
+        .join(Profile, Profile.profile_id == Member.profile_id)
+        .where(TalentPool.owner_user_id == uid)
+        .order_by(Member.updated_at.desc(), Member.member_id.desc()).limit(4)
+    ).all()
+    visible = _released_profile_ids(db, user, [r.profile_id for r in rows])
+    activity = []
+    for row in rows:
+        name = _masked_name(row)
+        if row.profile_id in visible or row.user_id == uid:
+            name = " ".join(filter(None, (row.first_name, row.last_name))) or name
+        activity.append({"name": name, "stage": row.stage, "pool_id": row.pool_id,
+                         "pool_name": row.pool_name, "updated_at": row.updated_at})
+    return {"first_name": db.scalar(select(Profile.first_name).where(Profile.user_id == uid)),
+            "contacts": _dashboard_contact_count(db, uid), "shortlisted": active or 0,
+            "by_stage": stages, "activity": activity}
+
+
 @router.get("/sourcing")
 def sourcing_activity(user: CurrentUser, db: DbSession, days: int = 30,
                       include_directory: bool = True):

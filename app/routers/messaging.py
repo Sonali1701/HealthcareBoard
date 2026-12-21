@@ -155,6 +155,38 @@ def list_threads(user: CurrentUser, db: DbSession,
     return out
 
 
+@router.get("/awaiting-reply")
+def awaiting_reply(user: CurrentUser, db: DbSession):
+    """Candidate conversations where the latest message came from the candidate."""
+    from ..models.enums import UserRole, UserStatus
+
+    if user.role not in (UserRole.recruiter, UserRole.employer, UserRole.admin):
+        raise HTTPException(status_code=403, detail="Recruiter access required")
+    uid = user.user_id
+    # Rank both directions before checking the recipient. Reading a message
+    # clears the unread badge, but only sending a reply clears this queue.
+    last = select(
+        Message.thread_id, Message.sender_id, Message.recipient_id, Message.created_at,
+        MessageThread.job_id,
+        func.row_number().over(partition_by=Message.thread_id,
+                               order_by=(Message.created_at.desc(), Message.message_id.desc())).label("rn"),
+    ).join(MessageThread, MessageThread.thread_id == Message.thread_id).where(
+        or_(MessageThread.participant_a_id == uid, MessageThread.participant_b_id == uid)
+    ).subquery()
+    rows = db.execute(
+        select(last.c.thread_id, last.c.sender_id, last.c.created_at, JobPosting.title)
+        .join(User, User.user_id == last.c.sender_id)
+        .outerjoin(JobPosting, JobPosting.job_id == last.c.job_id)
+        .where(last.c.rn == 1, last.c.recipient_id == uid, User.role == UserRole.job_seeker,
+               User.status == UserStatus.active, User.deleted_at.is_(None))
+        .order_by(last.c.created_at.desc(), last.c.thread_id).limit(4)
+    ).all()
+    people = _people(db, [row.sender_id for row in rows])
+    return {"items": [{"thread_id": row.thread_id, "name": people[row.sender_id]["name"],
+                       "job_title": row.title, "received_at": row.created_at}
+                      for row in rows]}
+
+
 @router.get("/unread-count")
 def unread_count(user: CurrentUser, db: DbSession):
     """Badge counter for the nav — unread messages and how many threads they span."""

@@ -218,6 +218,11 @@ def _copilot_directory_filters(message: str, context: dict | None = None) -> tup
             filters[key] = parsed[key]
 
     lowered = message.casefold()
+    # Resume availability belongs to Data. Do not turn it into a specialty,
+    # or let a follow-up like "with resumes" overwrite the original role.
+    if parsed.get("resume_status"):
+        lowered = re.sub(r"\b(?:without|no|missing|with|has|have|available)\s+"
+                         r"(?:a\s+)?(?:resumes?|résumés?|cvs?)\b", " ", lowered)
     role = next((phrase for phrase in sorted(_ROLE_SEARCHES, key=len, reverse=True)
                  if re.search(r"(?<!\w)" + re.escape(phrase) + r"s?(?!\w)", lowered)), None)
     if role is None and re.search(r"\bnurses?\b", lowered):
@@ -562,7 +567,7 @@ def copilot_provider_directory(body: DirectoryCopilotQuery, user: CurrentUser):
     filters = {key: value for key, value in filters.items() if value}
     if not filters:
         return {"answer": "Try a profession, specialty, state, or ZIP code.",
-                "filters": {}, "items": [], "total": 0, "has_next": False}
+                "filters": {}, "items": [], "total": 0, "has_next": False, "unsupported": unsupported}
     engine = _engine_or_503()
     try:
         with engine.connect() as conn:
@@ -590,7 +595,7 @@ def copilot_provider_directory(body: DirectoryCopilotQuery, user: CurrentUser):
     answer = (f"Showing {len(items)} matching providers" +
               (" (more available)." if len(rows) > 12 else ".") + note) if items else (
                   "No providers matched those filters. Try a broader specialty or location." + note)
-    return {"answer": answer, "filters": filters, "items": items,
+    return {"answer": answer, "filters": filters, "items": items, "unsupported": unsupported,
             "total": len(items), "has_next": len(rows) > 12}
 
 

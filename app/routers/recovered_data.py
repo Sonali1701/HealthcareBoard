@@ -686,7 +686,7 @@ def copilot_data(body: DataCopilotQuery, user: CurrentUser):
     filters, unsupported = _copilot_data_filters(body.message, body.context)
     if not filters:
         return {"answer": "Try a profession, specialty, state, or ZIP code.",
-                "filters": {}, "items": [], "total": 0, "has_next": False}
+                "filters": {}, "items": [], "total": 0, "has_next": False, "unsupported": unsupported}
     page = search_data(
         user=user, q=str(filters.get("q") or "")[:120],
         category=str(filters.get("category") or ""),
@@ -705,7 +705,7 @@ def copilot_data(body: DataCopilotQuery, user: CurrentUser):
     answer = (f"Showing {len(items)} matching Data records" +
               (" (more available)." if page["has_next"] else ".") + note) if items else (
                   "No Data records matched those filters." + note)
-    return {"answer": answer, "filters": filters, "items": items,
+    return {"answer": answer, "filters": filters, "items": items, "unsupported": unsupported,
             "total": len(items), "has_next": page["has_next"]}
 
 
