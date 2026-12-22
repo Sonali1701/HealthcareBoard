@@ -699,6 +699,11 @@ def enqueue_directory_contact_lookups(
         if prior:
             if employer_id and prior.employer_id is None and prior.status in {"queued", "processing"}:
                 prior.employer_id = employer_id
+            if (prior.found and prior.status == "completed" and prior.employer_id == employer_id
+                    and getattr(user, "medhunt_nexus_enabled", False)):
+                from ..services.contact_lookup_queue import _queue_found_contact
+                _queue_found_contact(db, user, f"npi:{npi}", prior.lookup_name,
+                                     prior.lookup_location or "", prior, employer_id=employer_id)
             jobs.append(prior)
             continue
         p = provider_by_npi[npi]

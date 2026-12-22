@@ -9,12 +9,12 @@ from datetime import timedelta
 from typing import Any, Mapping
 
 import httpx
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from ..database import SessionLocal, utcnow
-from ..models import AtsOrganizationIntegration, NexusContactDelivery, Profile, User
-from . import ats_connections, storage
+from ..models import AtsOrganizationIntegration, NexusContactDelivery, Profile, User, UserStatus
+from . import ats_connections, storage, team_access
 
 logger = logging.getLogger("healthboard.nexus_contact_delivery")
 
@@ -94,7 +94,8 @@ def enqueue(db, user: User, profile: Profile) -> bool:
     return bool(enqueue_many(db, user, [profile]))
 
 
-def enqueue_identity(db, user: User, source_key: str, identity: Mapping[str, Any]) -> bool:
+def enqueue_identity(db, user: User, source_key: str, identity: Mapping[str, Any],
+                     *, employer_id: str | None = None) -> bool:
     """Queue a found directory contact once per Nexus tenant and source record."""
     if not getattr(user, "medhunt_nexus_enabled", False):
         return False
@@ -110,6 +111,10 @@ def enqueue_identity(db, user: User, source_key: str, identity: Mapping[str, Any
     if not target:
         return False
     employer, integration = target
+    # A lookup must never follow the recruiter into a different tenant.
+    lookup_org = employer_id or team_access.lookup_organization_id(db, user)
+    if not lookup_org or lookup_org != employer.employer_id:
+        return False
     exists = db.scalar(select(NexusContactDelivery.delivery_id).where(
         NexusContactDelivery.integration_id == integration.integration_id,
         NexusContactDelivery.source_key == source_key,
@@ -210,12 +215,28 @@ class NexusClient:
                     return nested
         return []
 
+    @staticmethod
+    def _search_rows(body: Any) -> list[dict]:
+        """Only an explicit, valid empty result is permission to create."""
+        if isinstance(body, list) and all(isinstance(r, dict) for r in body):
+            return body
+        if isinstance(body, dict) and not (body.get("error") or body.get("errors")
+                or body.get("success") is False or body.get("status") in ("error", "failed")):
+            for key in ("records", "data", "results", "content", "items"):
+                if key in body:
+                    rows = NexusClient._search_rows(body[key])
+                    if not rows and any(body.get(k) not in (None, 0, "0")
+                                        for k in ("total", "totalRecords", "totalElements")):
+                        break
+                    return rows
+        raise RuntimeError("Nexus duplicate search did not return a verified result")
+
     def search(self, field: str, value: str) -> list[dict]:
         response = self.request(
             "POST", "/api/api-integration/v1/candidates/search",
             json={"pagingSortingDetails": {"start": 0, "maxRowsToFetch": 20}, field: value},
         )
-        return self._rows(response.json())
+        return self._search_rows(response.json())
 
     def master(self, name: str) -> list[dict]:
         response = self.request("GET", f"/api/api-integration/v1/master/{name}")
@@ -339,6 +360,8 @@ def _candidate_id(response: httpx.Response) -> str | None:
 def _deliver(delivery: NexusContactDelivery, integration: AtsOrganizationIntegration) -> tuple[str, str | None]:
     values = ats_connections.settings(integration)
     identity = delivery.payload or {}
+    if not any(str(identity.get(field) or "").strip() for field in ("phone", "email")):
+        raise RuntimeError("Nexus delivery requires an email or phone")
     client = NexusClient(values)
     try:
         # Both checks finish before the first write. Any match stops all writes,
@@ -357,16 +380,49 @@ def _deliver(delivery: NexusContactDelivery, integration: AtsOrganizationIntegra
             )
         except httpx.HTTPError as exc:
             raise NexusWriteUncertain("Nexus candidate creation needs manual review") from exc
-        return "delivered", _candidate_id(response)
+        candidate_id = _candidate_id(response)
+        if not candidate_id:
+            raise NexusWriteUncertain("Nexus did not confirm a candidate ID. Check before retrying.")
+        return "delivered", candidate_id
     finally:
         client.close()
+
+
+def _prior_delivery(db, delivery):
+    """Handle overlapping directory records while a Nexus create is still being indexed."""
+    identity = delivery.payload or {}
+    email = str(identity.get("email") or "").strip().lower()
+    digits = re.sub(r"\D", "", str(identity.get("phone") or ""))
+    npi = str(identity.get("npi") or "").strip()
+    payload = NexusContactDelivery.payload
+    conditions = []
+    if email:
+        conditions.append(func.lower(payload["email"].as_string()) == email)
+    if re.fullmatch(r"[12]\d{9}", npi):
+        conditions.append(payload["npi"].as_string() == npi)
+    if len(digits) >= 10 and db.get_bind().dialect.name == "postgresql":
+        variants = {digits}
+        if len(digits) == 10:
+            variants.add("1" + digits)
+        elif len(digits) == 11 and digits.startswith("1"):
+            variants.add(digits[1:])
+        phone = func.regexp_replace(payload["phone"].as_string(), "[^0-9]", "", "g")
+        conditions.append(phone.in_(variants))
+    elif digits:
+        conditions.append(payload["phone"].as_string() == identity["phone"])
+    if not conditions:
+        return None
+    return db.scalar(select(NexusContactDelivery.status).where(
+        NexusContactDelivery.integration_id == delivery.integration_id,
+        NexusContactDelivery.delivery_id != delivery.delivery_id,
+        NexusContactDelivery.status.in_(("delivered", "review")),
+        or_(*conditions),
+    ).order_by(NexusContactDelivery.status).limit(1))
 
 
 def process_once() -> bool:
     db = SessionLocal()
     delivery = None
-    advisory_key = None
-    advisory_lock = False
     try:
         now = utcnow()
         query = (select(NexusContactDelivery)
@@ -387,24 +443,44 @@ def process_once() -> bool:
         delivery = db.scalar(query)
         if not delivery:
             return False
+        if delivery.status == "processing":
+            # A crashed worker could have sent the create before losing its response.
+            delivery.status = "review"
+            delivery.last_error = "Previous delivery interrupted. Check Nexus before retrying."
+            return True
         delivery.status = "processing"
         delivery.attempts += 1
         db.commit()
         integration = db.get(AtsOrganizationIntegration, delivery.integration_id)
-        if not integration or integration.status != "connected":
+        if (not integration or integration.status != "connected"
+                or integration.provider != "nexus" or integration.employer_id != delivery.employer_id):
             raise RuntimeError("The organization's Nexus connection is unavailable")
+        user = db.get(User, delivery.actor_user_id) if delivery.actor_user_id else None
+        if (not user or user.deleted_at or user.status != UserStatus.active
+                or not user.medhunt_nexus_enabled
+                or team_access.lookup_organization_id(db, user) != delivery.employer_id):
+            delivery.status = "cancelled"
+            delivery.last_error = "Recruiter no longer authorized for this Nexus integration"
+            return True
         if db.bind.dialect.name == "postgresql":
             # Serialize deliveries per Nexus tenant. Otherwise two web workers
             # could both search before either creates, producing a duplicate.
             advisory_key = f"medhunt-nexus:{delivery.integration_id}"
             advisory_lock = bool(db.scalar(text(
-                "SELECT pg_try_advisory_lock(hashtext(:key))"
+                "SELECT pg_try_advisory_xact_lock(hashtext(:key))"
             ), {"key": advisory_key}))
             if not advisory_lock:
                 delivery.status = "retry"
+                delivery.attempts -= 1
                 delivery.next_attempt_at = utcnow() + timedelta(seconds=5)
                 return True
-        status, candidate_id = _deliver(delivery, integration)
+        previous = _prior_delivery(db, delivery)
+        if previous == "review":
+            raise NexusWriteUncertain("A matching delivery needs manual review")
+        if previous == "delivered":
+            status, candidate_id = "already_present", None
+        else:
+            status, candidate_id = _deliver(delivery, integration)
         delivery.status = status
         delivery.nexus_candidate_id = candidate_id
         delivery.completed_at = utcnow()
@@ -422,16 +498,19 @@ def process_once() -> bool:
             delivery.next_attempt_at = utcnow() + timedelta(minutes=min(30, 2 ** delivery.attempts))
             delivery.last_error = str(exc)[:500]
     finally:
-        if delivery is not None:
-            if advisory_lock and advisory_key:
-                db.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"),
-                           {"key": advisory_key})
-            db.commit()
-        db.close()
+        try:
+            if delivery is not None:
+                db.commit()
+        finally:
+            db.close()
     return True
 
 
 async def scheduler() -> None:
     while True:
-        worked = await asyncio.to_thread(process_once)
+        try:
+            worked = await asyncio.to_thread(process_once)
+        except Exception:
+            logger.exception("Nexus delivery worker interrupted")
+            worked = False
         await asyncio.sleep(0.25 if worked else 5.0)

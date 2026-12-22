@@ -11,12 +11,11 @@ that matter if this is ever pointed at 85,000 real people:
 3. **Every send is opt-out-able.** An unsubscribe link is appended to every
    message; there is no flag to turn it off.
 
-Without mail credentials configured the whole flow still runs and records
-`sent`, marking each send simulated — so the pipeline is testable before a
-domain is verified.
+Without mail credentials the preview leaves the queue and counters untouched.
 """
 from __future__ import annotations
 
+import html as html_lib
 import re
 import secrets
 from typing import Optional
@@ -100,8 +99,12 @@ def _suppressed(db: DbSession) -> set[str]:
     return {e.lower() for e in db.scalars(select(Suppression.email)).all() if e}
 
 
-def _own_campaign(db: DbSession, cid: str, user: CurrentUser) -> OutreachCampaign:
-    c = db.get(OutreachCampaign, cid)
+def _own_campaign(db: DbSession, cid: str, user: CurrentUser, *, lock=False) -> OutreachCampaign:
+    _require_provider_directory_access(user)
+    statement = select(OutreachCampaign).where(OutreachCampaign.campaign_id == cid)
+    if lock:
+        statement = statement.with_for_update()
+    c = db.scalar(statement)
     if not c:
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.owner_user_id != user.user_id and user.role.value != "admin":
@@ -198,6 +201,7 @@ def create_campaign(body: CampaignIn, user: CurrentUser, db: DbSession):
     ).all()
 
     counts = {"queued": 0, "skipped": 0}
+    seen = set()
     for _member, p in rows:
         email = (p.email or "").strip()
         reason = None
@@ -207,13 +211,18 @@ def create_campaign(body: CampaignIn, user: CurrentUser, db: DbSession):
             reason = "no email address"
         elif email.lower() in suppressed:
             reason = "unsubscribed"
+        elif email.lower() in seen:
+            reason = "duplicate email"
+        if not reason:
+            seen.add(email.lower())
         status = "skipped" if reason else "queued"
         counts["skipped" if reason else "queued"] += 1
         db.add(OutreachMessage(
             campaign_id=campaign.campaign_id, profile_id=p.profile_id,
-            to_email=email or None, status=status, reason=reason,
+            to_email=None if reason else email, status=status, reason=reason,
             token=secrets.token_urlsafe(24),
-            subject=render(subject, p), body=render(text_body, p),
+            subject=None if reason else render(subject, p),
+            body=None if reason else render(text_body, p),
         ))
 
     campaign.total = len(rows)
@@ -244,7 +253,8 @@ def campaign_detail(campaign_id: str, user: CurrentUser, db: DbSession,
         "skip_reasons": by_reason,
         "messages": [{
             "message_id": m.message_id, "status": m.status, "reason": m.reason,
-            "to_email": m.to_email, "subject": m.subject,
+            "to_email": None if m.status == "skipped" else m.to_email,
+            "subject": None if m.status == "skipped" else m.subject,
             "opened_at": m.opened_at, "sent_at": m.sent_at,
         } for m in msgs],
     }
@@ -254,8 +264,11 @@ def campaign_detail(campaign_id: str, user: CurrentUser, db: DbSession,
 def send_campaign(campaign_id: str, user: CurrentUser, db: DbSession,
                   limit: int = Query(500, ge=1, le=2000)):
     """Send everything still queued. Suppression is re-checked per address."""
-    c = _own_campaign(db, campaign_id, user)
+    c = _own_campaign(db, campaign_id, user, lock=True)
     suppressed = _suppressed(db)
+    sent_addresses = set(db.scalars(select(func.lower(OutreachMessage.to_email)).where(
+        OutreachMessage.campaign_id == c.campaign_id, OutreachMessage.sent_at.isnot(None)
+    )))
     queued = db.scalars(select(OutreachMessage).where(
         OutreachMessage.campaign_id == c.campaign_id,
         OutreachMessage.status == "queued").limit(limit)).all()
@@ -265,7 +278,10 @@ def send_campaign(campaign_id: str, user: CurrentUser, db: DbSession,
 
     def _deliverable(m) -> bool:
         addr = (m.to_email or "").strip().lower()
-        return bool(addr) and addr not in suppressed
+        if not addr or addr in suppressed or addr in sent_addresses:
+            return False
+        sent_addresses.add(addr)
+        return True
 
     # With no mail provider configured, this is a preview only: nothing is sent,
     # nothing is recorded as sent, and the queue is left intact so it can be sent
@@ -286,13 +302,14 @@ def send_campaign(campaign_id: str, user: CurrentUser, db: DbSession,
     # recruiter twice for the same person.
     for m in queued:
         addr = (m.to_email or "").strip()
-        if not addr or addr.lower() in suppressed:
-            m.status, m.reason = "skipped", "unsubscribed"
+        if not _deliverable(m):
+            m.status = "skipped"
+            m.reason = "duplicate email" if addr.lower() in sent_addresses else "unsubscribed"
             skipped += 1
             continue
         html = (
             f"<div style='font-family:system-ui,sans-serif;font-size:14px;line-height:1.6'>"
-            f"{(m.body or '').replace(chr(10), '<br>')}"
+            f"{html_lib.escape(m.body or '').replace(chr(10), '<br>')}"
             f"<hr style='border:0;border-top:1px solid #e5e7eb;margin:22px 0 10px'>"
             f"<p style='font-size:11px;color:#6b7280'>"
             f"You received this because a recruiter found your résumé. "
@@ -312,6 +329,7 @@ def send_campaign(campaign_id: str, user: CurrentUser, db: DbSession,
     c.sent += sent
     c.failed += failed
     c.skipped += skipped
+    db.flush()  # This session has autoflush disabled. Count only the remaining queue.
     c.status = "sent" if not db.scalar(
         select(func.count()).select_from(OutreachMessage).where(
             OutreachMessage.campaign_id == c.campaign_id,
@@ -327,7 +345,7 @@ def send_campaign(campaign_id: str, user: CurrentUser, db: DbSession,
 @router.get("/open/{token}", include_in_schema=False)
 def track_open(token: str, db: DbSession):
     m = db.scalar(select(OutreachMessage).where(OutreachMessage.token == token))
-    if m and not m.opened_at:
+    if m and m.sent_at and not m.opened_at:
         m.opened_at = utcnow()
         if m.status == "sent":
             m.status = "opened"
@@ -363,6 +381,8 @@ def mark_replied(campaign_id: str, message_id: str, user: CurrentUser, db: DbSes
     m = db.get(OutreachMessage, message_id)
     if not m or m.campaign_id != c.campaign_id:
         raise HTTPException(status_code=404, detail="Message not found")
+    if not m.sent_at:
+        raise HTTPException(409, "Only a sent message can receive a reply")
     if not m.replied_at:
         m.replied_at = utcnow()
         m.status = "replied"
@@ -374,6 +394,8 @@ def mark_replied(campaign_id: str, message_id: str, user: CurrentUser, db: DbSes
 @router.get("/suppressions")
 def list_suppressions(user: CurrentUser, db: DbSession):
     _require_provider_directory_access(user)
+    if user.role.value != "admin":
+        raise HTTPException(403, "Only platform administrators can review global suppressions")
     rows = db.scalars(select(Suppression).order_by(Suppression.created_at.desc())
                       .limit(200)).all()
     return {"items": [{"email": s.email, "reason": s.reason,

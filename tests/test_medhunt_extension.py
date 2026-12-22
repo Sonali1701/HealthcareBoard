@@ -257,9 +257,13 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
 
     @patch("app.routers.extension._medhunt_request")
     def test_assigned_user_reply_uses_their_sender_and_is_attributed(self, remote):
-        employer = Employer(owner_user_id=self.user.user_id, org_name="Example Staffing")
+        owner = User(email="owner@example.org", role=UserRole.recruiter, status=UserStatus.active)
+        self.db.add(owner)
+        self.db.flush()
+        employer = Employer(owner_user_id=owner.user_id, org_name="Example Staffing")
         self.db.add(employer)
         self.db.flush()
+        self.db.add(EmployerMember(employer_id=employer.employer_id, user_id=self.user.user_id))
         sender = MedhuntSmsSender(
             employer_id=employer.employer_id, user_id=self.user.user_id,
             sender_number="+14155550124", zoom_user_id="zoom-user-own",
@@ -268,11 +272,14 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
         self.db.add(sender)
         self.db.commit()
         thread = {
-            "id": 12, "candidate_id": "34", "initiated_by": self.user.user_id,
+            "id": 12, "candidate_id": "34", "initiated_by": owner.user_id,
+            "assigned_recruiter_id": self.user.user_id,
             "candidate_name": "A Candidate", "status": "replied",
             "messages": [{"direction": "inbound", "body": "Interested", "created": 2}],
         }
-        remote.side_effect = [thread, thread]
+        sent = {"id": 42, "body": "Can you talk tomorrow?", "direction": "outbound",
+                "sender_user_id": self.user.user_id, "status": "accepted"}
+        remote.side_effect = [thread, dict(thread, messages=[*thread["messages"], sent])]
         result = extension.reply_to_medhunt_conversation(
             12, extension.MedhuntConversationReply(
                 message="Can you talk tomorrow?", request_id="reply-request-123456",
@@ -287,6 +294,13 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
         self.assertEqual(payload["sender_number"], "+14155550124")
         self.assertEqual(payload["zoom_user_id"], "zoom-user-own")
         self.assertEqual(payload["request_id"], "reply-request-123456")
+        remote.side_effect = [thread, thread]
+        with self.assertRaises(HTTPException) as unconfirmed:
+            extension.reply_to_medhunt_conversation(
+                12, extension.MedhuntConversationReply(message="Retry this message"),
+                self.user, self.db,
+            )
+        self.assertEqual(unconfirmed.exception.status_code, 409)
 
     def test_manager_controls_messaging_only_for_members_of_managed_team(self):
         manager = User(email="manager@example.com", role=UserRole.recruiter,
@@ -651,6 +665,123 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
         self.assertEqual(self.db.scalar(select(Notification).where(
             Notification.user_id == recruiter.user_id,
         )).title, "Medhunt candidate reply assigned")
+
+
+
+class ConversationAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine, expire_on_commit=False)()
+        self.addCleanup(self.engine.dispose)
+        self.addCleanup(self.db.close)
+        self.people = {name: User(email=name+"@example.org", role=UserRole.recruiter,
+                                  status=UserStatus.active)
+                       for name in ("owner", "manager", "admin", "a", "b", "c")}
+        self.db.add_all(self.people.values())
+        self.db.flush()
+        owner = self.people["owner"].user_id
+        self.org = Employer(owner_user_id=owner, org_name="Example")
+        self.db.add(self.org)
+        self.db.flush()
+        team = OrganizationTeam(employer_id=self.org.employer_id, name="ICU", created_by_user_id=owner)
+        self.db.add(team)
+        self.db.flush()
+        for name, u in self.people.items():
+            if name != "owner":
+                role = name if name in {"manager", "admin"} else "recruiter"
+                self.db.add(EmployerMember(employer_id=self.org.employer_id,
+                                           user_id=u.user_id, member_role=role))
+            if name in {"a", "b", "manager"}:
+                self.db.add(OrganizationTeamMember(team_id=team.team_id, user_id=u.user_id,
+                            team_role="manager" if name == "manager" else "member",
+                            created_by_user_id=owner))
+        self.db.commit()
+        self.db.add(MedhuntSmsSender(employer_id=self.org.employer_id,
+                    user_id=self.people["b"].user_id, sender_number="+15125550123",
+                    zoom_user_id="example", updated_by_user_id=owner))
+        self.db.commit()
+        self.thread = {"id": 12, "candidate_id": "34", "initiated_by": self.people["a"].user_id,
+                       "assigned_recruiter_id": self.people["b"].user_id, "has_reply": True,
+                       "messages": [{"direction": "inbound", "body": "Hello", "created": 5}]}
+        self.reply = extension.MedhuntConversationReply(message="Hello", request_id="test-request-12345")
+
+    @patch("app.routers.extension._medhunt_request")
+    def test_assignment_replaces_sender_for_list_detail_and_reply(self, remote):
+        remote.return_value = {"items": [self.thread]}
+        for name in ("a", "c"):
+            self.assertEqual(extension.list_my_medhunt_replies(self.people[name], self.db)["items"], [])
+        self.assertEqual(len(extension.list_my_medhunt_replies(self.people["b"], self.db)["items"]), 1)
+        remote.return_value = self.thread
+        for name in ("a", "c"):
+            with self.assertRaises(HTTPException) as denied:
+                extension.get_medhunt_conversation(12, self.people[name], self.db)
+            self.assertEqual(denied.exception.status_code, 404)
+            with self.assertRaises(HTTPException) as denied:
+                extension.reply_to_medhunt_conversation(12, self.reply, self.people[name], self.db)
+            self.assertEqual(denied.exception.status_code, 404)
+        self.assertTrue(extension.get_medhunt_conversation(12, self.people["b"], self.db)["can_reply"])
+        self.assertFalse(any(c.args[0].endswith("/reply") for c in remote.call_args_list))
+        self.thread["assigned_recruiter_id"] = ""
+        original = extension.get_medhunt_conversation(12, self.people["a"], self.db)
+        self.assertEqual(original["id"], 12)
+        self.assertFalse(original["can_reply"])  # No SMS sender configured for A.
+
+    @patch("app.routers.extension._medhunt_request")
+    def test_oversight_cannot_send_even_when_original_sender(self, remote):
+        for name in ("owner", "admin", "manager"):
+            u = self.people[name]
+            remote.return_value = dict(self.thread, initiated_by=u.user_id)
+            self.assertTrue(extension.list_my_medhunt_replies(u, self.db)["oversight"])
+            view = extension.get_medhunt_conversation(12, u, self.db)
+            self.assertFalse(view["can_reply"])
+            self.assertTrue(view["can_assign"])
+            with self.assertRaises(HTTPException) as denied:
+                extension.reply_to_medhunt_conversation(12, self.reply, u, self.db)
+            self.assertEqual(denied.exception.status_code, 403)
+
+    @patch("app.routers.extension._medhunt_request")
+    def test_manager_follows_current_team_and_only_assigns_recruiters(self, remote):
+        mgr = self.people["manager"]
+        remote.return_value = self.thread
+        result = extension.recruiters_for_medhunt_conversation(12, mgr, self.db)
+        self.assertEqual({r["user_id"] for r in result["items"]},
+                         {self.people[k].user_id for k in ("a", "b")})
+        self.db.add(MedhuntMessagingPermission(employer_id=self.org.employer_id,
+                    user_id=self.people["a"].user_id, status="paused"))
+        self.db.commit()
+        for target in ("manager", "owner", "c", "a"):
+            with self.assertRaises(HTTPException):
+                extension.assign_medhunt_conversation(extension.MedhuntAssignment(
+                    conversation_id="12", candidate_id="34", recruiter_user_id=self.people[target].user_id,
+                ), mgr, self.db)
+        with self.assertRaises(HTTPException) as changed:
+            extension.assign_medhunt_conversation(extension.MedhuntAssignment(
+                conversation_id="12", candidate_id="34", recruiter_user_id=self.people["a"].user_id,
+                expected_recruiter_id="",
+            ), mgr, self.db)
+        self.assertEqual(changed.exception.status_code, 409)
+        self.thread["assigned_recruiter_id"] = self.people["c"].user_id
+        with self.assertRaises(HTTPException):
+            extension.get_medhunt_conversation(12, mgr, self.db)
+        remote.return_value = {"items": [self.thread]}
+        self.assertEqual(extension.list_medhunt_conversations(mgr, self.db)["items"], [])
+
+    @patch("app.routers.extension._medhunt_request")
+    def test_opt_out_answered_and_paused(self, remote):
+        user = self.people["b"]
+        remote.return_value = dict(self.thread, status="opted_out")
+        self.assertFalse(extension.get_medhunt_conversation(12, user, self.db)["can_reply"])
+        with self.assertRaises(HTTPException):
+            extension.reply_to_medhunt_conversation(12, self.reply, user, self.db)
+        self.thread["messages"].append({"direction": "outbound", "status": "accepted", "created": 6})
+        remote.return_value = self.thread
+        self.assertFalse(extension.get_medhunt_conversation(12, user, self.db)["can_reply"])
+        with self.assertRaises(HTTPException):
+            extension.reply_to_medhunt_conversation(12, self.reply, user, self.db)
+        user.medhunt_extension_enabled = False
+        with self.assertRaises(HTTPException):
+            extension.get_medhunt_conversation(12, user, self.db)
 
 
 if __name__ == "__main__":

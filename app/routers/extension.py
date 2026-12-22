@@ -125,6 +125,7 @@ class MedhuntContactBackfillResult(BaseModel):
 
 
 class MedhuntAssignment(BaseModel):
+    expected_recruiter_id: str | None = Field(default=None, max_length=80)
     conversation_id: str = Field(min_length=1, max_length=80, pattern=r"^\d+$")
     candidate_id: str = Field(min_length=1, max_length=80, pattern=r"^\d+$")
     nexus_candidate_id: str = Field(default="", max_length=120)
@@ -405,11 +406,79 @@ def approve_medhunt_device(device_id: int, user: CurrentUser, db: DbSession,
     )
 
 
+def _sms_owner(thread: dict) -> str:
+    """An assignment supersedes the initiator, including on subsequent transfers."""
+    return str(thread.get("assigned_recruiter_id") or thread.get("initiated_by") or "")
+
+
+def _sms_in_scope(thread: dict, scope: dict) -> bool:
+    owner = _sms_owner(thread)
+    return bool(owner and (scope.get("all_users") or owner in scope["user_ids"]))
+
+
+def _sms_lock(db, conversation_id: int) -> None:
+    # Serialize assignment and reply across Halo workers. Always re-read after locking.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": f"halo-sms:{int(conversation_id)}"})
+
+
+def _sms_waiting(thread: dict) -> bool:
+    if thread.get("status") == "opted_out":
+        return False
+    # The SMS service returns messages in chronological order.
+    for msg in reversed(thread.get("messages") or []):
+        if msg.get("direction") == "inbound":
+            return True
+        if msg.get("direction") == "outbound" and msg.get("status") in {
+            "accepted", "sent", "delivered", "queued", "sending",
+        }:
+            return False
+    return False
+
+
+def _sms_personal(db, user):
+    _require_recruiter(user)
+    employer_id = team_access.lookup_organization_id(db, user)
+    employer = db.get(Employer, employer_id) if employer_id else None
+    if not employer or org_roles.role_of(db, employer, user) != "recruiter":
+        raise HTTPException(403, "A single recruiter membership is required for personal SMS.")
+    return employer
+
+
+def _sms_thread(conversation_id, scope):
+    thread = _medhunt_request(f"/internal/halo/conversations/{conversation_id}", scope)
+    # Upstream also matches the original sender. Never pass that broader scope through.
+    if str(thread.get("id")) != str(conversation_id) or not _sms_in_scope(thread, scope):
+        raise HTTPException(404, "Candidate reply not found")
+    return thread
+
+
+def _sms_targets(db, scope, employer):
+    if not employer:
+        return []
+    paused = select(MedhuntMessagingPermission.user_id).where(
+        MedhuntMessagingPermission.employer_id == employer.employer_id,
+        MedhuntMessagingPermission.status != "enabled",
+    )
+    return db.scalars(
+        select(User).join(EmployerMember, EmployerMember.user_id == User.user_id)
+        .where(EmployerMember.employer_id == employer.employer_id,
+               EmployerMember.member_role == "recruiter",
+               User.user_id != employer.owner_user_id,
+               User.user_id.in_(scope["user_ids"]), User.user_id.not_in(paused),
+               User.role == UserRole.recruiter,
+               User.deleted_at.is_(None), User.status == UserStatus.active,
+               User.medhunt_extension_enabled.is_(True))
+    ).all()
+
+
 @router.get("/medhunt/conversations")
 def list_medhunt_conversations(user: CurrentUser, db: DbSession,
                                employer_id: str = ""):
     scope, _ = _medhunt_scope(db, user, employer_id=employer_id)
     result = _medhunt_request("/internal/halo/conversations", scope)
+    result = {"items": [c for c in result.get("items", []) if _sms_in_scope(c, scope)]}
     ids = {str(item.get(key) or "") for item in result.get("items", [])
            for key in ("initiated_by", "assigned_recruiter_id", "last_outbound_user_id")
            if item.get(key)}
@@ -429,49 +498,43 @@ def list_medhunt_conversations(user: CurrentUser, db: DbSession,
 
 
 @router.get("/medhunt/my-replies")
-def list_my_medhunt_replies(user: CurrentUser):
+def list_my_medhunt_replies(user: CurrentUser, db: DbSession):
     _require_recruiter(user)
-    # Recruiters see only conversations they initiated or that were assigned
-    # to them; managers continue to use the organization-wide reply queue.
-    data = _medhunt_request(
-        "/internal/halo/conversations",
-        {"all_users": False, "user_ids": [user.user_id]},
-    )
-    return {"items": [item for item in data.get("items", []) if item.get("has_reply")]}
+    employer_id = team_access.lookup_organization_id(db, user)
+    employer = db.get(Employer, employer_id) if employer_id else None
+    if user.role == UserRole.admin or (employer and org_roles.can(
+            org_roles.role_of(db, employer, user), "analytics")):
+        return {"items": [], "oversight": True}
+    if not employer:
+        raise HTTPException(403, "A single organization membership is required for SMS.")
+    scope = {"all_users": False, "user_ids": [user.user_id]}
+    data = _medhunt_request("/internal/halo/conversations", scope)
+    return {"items": [item for item in data.get("items", [])
+                      if item.get("has_reply") and _sms_in_scope(item, scope)]}
 
 
 @router.get("/medhunt/conversations/{conversation_id}")
 def get_medhunt_conversation(conversation_id: int, user: CurrentUser, db: DbSession,
                              employer_id: str = ""):
     organization = db.get(Employer, employer_id) if employer_id else _user_employer(db, user.user_id)
-    organization_role = org_roles.role_of(db, organization, user) if organization else None
-    if not org_roles.can(organization_role, "analytics") and user.role != UserRole.admin:
-        data = _medhunt_request(
-            "/internal/halo/conversations",
-            {"all_users": False, "user_ids": [user.user_id]},
-        )
-        item = next((c for c in data.get("items", [])
-                     if int(c.get("id") or 0) == conversation_id and c.get("has_reply")), None)
-        if not item:
-            raise HTTPException(404, "Candidate reply not found")
-        conversation = _medhunt_request(
-            f"/internal/halo/conversations/{conversation_id}",
-            {"all_users": False, "user_ids": [user.user_id]},
-        )
-        conversation = _decorate_medhunt_conversation(conversation, db)
-        conversation["can_reply"] = user.user_id in {
-            str(conversation.get("initiated_by") or ""),
-            str(conversation.get("assigned_recruiter_id") or ""),
-        }
-        return conversation
-    scope, _ = _medhunt_scope(db, user, employer_id=employer_id)
-    conversation = _medhunt_request(f"/internal/halo/conversations/{conversation_id}", scope)
-    conversation = _decorate_medhunt_conversation(conversation, db)
-    conversation["can_reply"] = user.user_id in {
-        str(conversation.get("initiated_by") or ""),
-        str(conversation.get("assigned_recruiter_id") or ""),
-    }
-    return conversation
+    role = org_roles.role_of(db, organization, user) if organization else None
+    oversight = org_roles.can(role, "analytics") or user.role == UserRole.admin
+    if oversight:
+        scope, _ = _medhunt_scope(db, user, employer_id=employer_id)
+    else:
+        employer = _sms_personal(db, user)
+        if employer_id and employer_id != employer.employer_id:
+            raise HTTPException(403, "Organization access denied")
+        scope = {"all_users": False, "user_ids": [user.user_id]}
+    thread = _sms_thread(conversation_id, scope)
+    if not oversight and not any(m.get("direction") == "inbound" for m in thread.get("messages", [])):
+        raise HTTPException(404, "Candidate reply not found")
+    thread["can_reply"] = (
+        not oversight and _sms_waiting(thread)
+        and team_access.messaging_status(db, employer, user.user_id) == "enabled"
+    )
+    thread["can_assign"] = oversight and _sms_waiting(thread)
+    return _decorate_medhunt_conversation(thread, db)
 
 
 def _decorate_medhunt_conversation(conversation: dict, db: DbSession) -> dict:
@@ -494,22 +557,16 @@ def _decorate_medhunt_conversation(conversation: dict, db: DbSession) -> dict:
 def reply_to_medhunt_conversation(conversation_id: int, body: MedhuntConversationReply,
                                   user: CurrentUser, db: DbSession,
                                   employer_id: str = ""):
-    organization = db.get(Employer, employer_id) if employer_id else _user_employer(db, user.user_id)
-    organization_role = org_roles.role_of(db, organization, user) if organization else None
-    if not org_roles.can(organization_role, "analytics") and user.role != UserRole.admin:
-        scope = {"all_users": False, "user_ids": [user.user_id]}
-        employer = organization
-    else:
-        scope, employer = _medhunt_scope(db, user, employer_id=employer_id)
-    if not employer or user.user_id not in team_access.organization_member_ids(db, employer):
-        raise HTTPException(403, "An organization member account is required to reply.")
-    conversation = _medhunt_request(
-        f"/internal/halo/conversations/{conversation_id}", scope,
-    )
+    employer = _sms_personal(db, user)
+    if employer_id and employer_id != employer.employer_id:
+        raise HTTPException(403, "Organization access denied")
+    scope = {"all_users": False, "user_ids": [user.user_id]}
+    _sms_lock(db, conversation_id)
+    conversation = _sms_thread(conversation_id, scope)
     if conversation.get("status") == "opted_out":
         raise HTTPException(409, "This candidate opted out and cannot be messaged.")
-    if not any(m.get("direction") == "inbound" for m in conversation.get("messages", [])):
-        raise HTTPException(409, "Wait for a candidate reply before replying.")
+    if not _sms_waiting(conversation):
+        raise HTTPException(409, "Wait for a new candidate reply before sending again.")
     sender = db.scalar(select(MedhuntSmsSender).where(
         MedhuntSmsSender.employer_id == employer.employer_id,
         MedhuntSmsSender.user_id == user.user_id,
@@ -527,31 +584,35 @@ def reply_to_medhunt_conversation(conversation_id: int, body: MedhuntConversatio
          "sender_number": sender.sender_number, "zoom_user_id": sender.zoom_user_id,
          "request_id": body.request_id or secrets.token_urlsafe(24)},
     )
+    if not _sms_in_scope(result, scope) or str(result.get("id")) != str(conversation_id):
+        raise HTTPException(409, "Conversation changed. Refresh your inbox.")
+    # An idempotent retry can return the old thread even if a provider rejected
+    # the original message. A successful HTTP response alone is not confirmation.
+    prior_ids = {m.get("id") for m in conversation.get("messages", [])}
+    outgoing = [m for m in result.get("messages", []) if m.get("direction") == "outbound"
+                and m.get("id") not in prior_ids and m.get("sender_user_id") == user.user_id
+                and m.get("body") == text]
+    if not outgoing or outgoing[-1].get("status") not in {"accepted", "sent", "delivered"}:
+        raise HTTPException(409, "SMS not confirmed. Refresh and check the conversation.")
     return _decorate_medhunt_conversation(result, db)
 
 
 @router.get("/medhunt/conversations/{conversation_id}/recruiters")
 def recruiters_for_medhunt_conversation(conversation_id: int, user: CurrentUser,
                                         db: DbSession, employer_id: str = ""):
-    scope, scoped_employer = _medhunt_scope(db, user, employer_id=employer_id)
-    conversation = _medhunt_request(
-        f"/internal/halo/conversations/{conversation_id}", scope,
-    )
-    employer = scoped_employer or _user_employer(
-        db, str(conversation.get("initiated_by") or ""),
-    )
-    if not employer:
+    scope, employer = _medhunt_scope(db, user, employer_id=employer_id)
+    conversation = _sms_thread(conversation_id, scope)
+    if not _sms_waiting(conversation):
         return {"items": []}
-    visible_ids = set(scope.get("user_ids") or [])
-    users = db.scalars(select(User).where(
-        User.user_id.in_(visible_ids),
-        User.deleted_at.is_(None), User.status == UserStatus.active,
-    )).all()
-    return {"items": [
-        {"user_id": item.user_id, "email": item.email,
-         "name": item.email}
-        for item in users if item.role in {UserRole.recruiter, UserRole.admin}
-    ]}
+    if not employer:
+        employer = _user_employer(db, _sms_owner(conversation))
+        if not employer:
+            return {"items": []}
+        scope, _ = _medhunt_scope(db, user, employer_id=employer.employer_id)
+        if not _sms_in_scope(conversation, scope):
+            return {"items": []}
+    return {"items": [{"user_id": u.user_id, "email": u.email, "name": u.email}
+                      for u in _sms_targets(db, scope, employer)]}
 
 
 class MedhuntMessageEvent(BaseModel):
@@ -1239,43 +1300,37 @@ def medhunt_recruiters(user: IngestUser, db: DbSession):
 @router.post("/medhunt/conversations/assign")
 def assign_medhunt_conversation(body: MedhuntAssignment, user: CurrentUser, db: DbSession,
                                 employer_id: str = ""):
-    scope, scoped_employer = _medhunt_scope(db, user, employer_id=employer_id)
-    conversation = _medhunt_request(
-        f"/internal/halo/conversations/{body.conversation_id}", scope,
-    )
+    scope, employer = _medhunt_scope(db, user, employer_id=employer_id)
+    _sms_lock(db, int(body.conversation_id))
+    conversation = _sms_thread(int(body.conversation_id), scope)
     if str(conversation.get("candidate_id")) != body.candidate_id:
         raise HTTPException(409, "Candidate and conversation do not match")
-    if not any(message.get("direction") == "inbound"
-               for message in conversation.get("messages", [])):
-        raise HTTPException(409, "Wait for a candidate reply before assigning")
-    latest_inbound = max((float(message.get("created") or 0)
-                          for message in conversation.get("messages", [])
-                          if message.get("direction") == "inbound"), default=0)
-    latest_outbound = max((float(message.get("created") or 0)
-                           for message in conversation.get("messages", [])
-                           if message.get("direction") == "outbound"
-                           and message.get("status") in {"accepted", "sent", "delivered"}), default=0)
-    if latest_outbound > latest_inbound:
-        raise HTTPException(409, "This conversation has already been answered; reassignment is no longer available.")
-    if conversation.get("status") == "opted_out":
-        raise HTTPException(409, "An opted-out candidate cannot be reassigned for outreach.")
-    employer = scoped_employer or _user_employer(
-        db, str(conversation.get("initiated_by") or ""),
-    )
-    if not employer or body.recruiter_user_id not in set(scope.get("user_ids") or []):
-        raise HTTPException(status_code=403, detail="Recruiter is not on your team")
-    recruiter = db.get(User, body.recruiter_user_id)
-    if not recruiter or recruiter.deleted_at is not None or recruiter.status != UserStatus.active \
-            or recruiter.role not in {UserRole.recruiter, UserRole.admin}:
-        raise HTTPException(status_code=400, detail="Choose an active recruiter")
+    if (body.expected_recruiter_id is not None
+            and body.expected_recruiter_id != str(conversation.get("assigned_recruiter_id") or "")):
+        raise HTTPException(409, "Assignment changed. Refresh the conversation first.")
+    if not _sms_waiting(conversation):
+        raise HTTPException(409, "Only unanswered, opted-in replies can be assigned.")
+    if not employer:
+        employer = _user_employer(db, _sms_owner(conversation))
+        if not employer:
+            raise HTTPException(403, "Organization missing")
+        scope, _ = _medhunt_scope(db, user, employer_id=employer.employer_id)
+        if not _sms_in_scope(conversation, scope):
+            raise HTTPException(403, "Organization access denied")
+    recruiter = next((u for u in _sms_targets(db, scope, employer)
+                      if u.user_id == body.recruiter_user_id), None)
+    if not recruiter:
+        raise HTTPException(403, "Choose an active recruiter from your team.")
     if str(conversation.get("assigned_recruiter_id") or "") != recruiter.user_id:
-        _medhunt_request(
+        updated = _medhunt_request(
             f"/internal/halo/conversations/{body.conversation_id}/assign",
             {**scope, "actor_user_id": user.user_id,
              "recruiter_user_id": recruiter.user_id,
              "recruiter_email": recruiter.email,
              "recruiter_name": recruiter.email},
         )
+        if (updated.get("conversation") or {}).get("assigned_recruiter_id") != recruiter.user_id:
+            raise HTTPException(409, "Assignment was not confirmed. Refresh the conversation.")
         db.add(AuditLog(
             actor_user_id=user.user_id,
             action="medhunt_conversation_assigned",
@@ -1321,7 +1376,7 @@ def record_medhunt_message_event(body: MedhuntMessageEvent, request: Request, db
     )):
         return {"recorded": False, "event_id": body.event_id}
     recipient_id = body.assigned_recruiter_user_id or body.initiated_by_user_id
-    actor_id = body.sender_user_id or recipient_id
+    actor_id = recipient_id if body.event_type == "received" else body.sender_user_id or recipient_id
     actor_id = actor_id if db.get(User, actor_id) else None
     db.add(AuditLog(
         actor_user_id=actor_id,

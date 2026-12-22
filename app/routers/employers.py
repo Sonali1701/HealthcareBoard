@@ -586,7 +586,8 @@ def list_members(employer_id: str, user: CurrentUser, db: DbSession):
             "member_role": role,
             "role_label": org_roles.ROLE_LABELS.get(role, role),
             "is_owner": is_owner,
-            "ats_destination": "ceipal" if u and u.medhunt_ceipal_enabled else "nexus",
+            "ats_destination": ("ceipal" if u and u.medhunt_ceipal_enabled
+                                else "nexus" if u and u.medhunt_nexus_enabled else None),
             "medhunt_extension_enabled": bool(u.medhunt_extension_enabled) if u else False,
             "quick_sourcer_limit_override": m.quick_sourcer_limit_override,
             "teams": sorted(teams_by_user.get(m.user_id, []), key=lambda item: item["team_name"].lower()),

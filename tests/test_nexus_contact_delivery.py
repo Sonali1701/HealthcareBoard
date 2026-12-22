@@ -51,6 +51,32 @@ def _row():
 
 
 class NexusContactDeliveryTests(unittest.TestCase):
+    def test_unverified_search_results_block_creation(self):
+        for result in ({}, {"error": "unavailable"}, {"success": False, "records": []},
+                       {"records": [], "total": 2}, {"records": ["invalid"]}, None):
+            with self.assertRaises(RuntimeError):
+                delivery.NexusClient._search_rows(result)
+        self.assertEqual(delivery.NexusClient._search_rows({"data": {"records": []}}), [])
+        self.assertEqual(delivery.NexusClient._search_rows({"records": [{"id": 1}]}), [{"id": 1}])
+
+    def test_phone_match_prevents_create_and_attachment(self):
+        FakeClient.instances.clear()
+        with mock.patch.object(delivery.ats_connections, "settings",
+                               return_value={"matches": {"phone": [{"id": 42}]}}), \
+             mock.patch.object(delivery, "NexusClient", FakeClient), \
+             mock.patch.object(delivery, "_resume_attachment") as attach:
+            self.assertEqual(delivery._deliver(_row(), SimpleNamespace()), ("already_present", None))
+        self.assertFalse(FakeClient.instances[0].creates)
+        attach.assert_not_called()
+
+    def test_ambiguous_create_goes_to_review(self):
+        with mock.patch.object(delivery.ats_connections, "settings", return_value={}), \
+             mock.patch.object(delivery, "NexusClient", FakeClient), \
+             mock.patch.object(delivery, "_resume_attachment", return_value=("file.pdf", b"fake")), \
+             mock.patch.object(delivery, "_candidate_id", return_value=None), \
+             self.assertRaises(delivery.NexusWriteUncertain):
+            delivery._deliver(_row(), SimpleNamespace())
+
     def test_queue_snapshot_keeps_original_resume_reference(self):
         profile = Profile(
             first_name="Jane", last_name="Doe", email="jane@example.com",

@@ -27,7 +27,7 @@ STALE_AFTER = timedelta(minutes=5)
 
 
 def _queue_found_contact(db, user: User, source_key: str, name: str,
-                         location: str, match) -> None:
+                         location: str, match, *, employer_id: str | None = None) -> None:
     """Capture verified source details for the existing durable Nexus worker."""
     if not getattr(user, "medhunt_nexus_enabled", False):
         return
@@ -85,7 +85,7 @@ def _queue_found_contact(db, user: User, source_key: str, name: str,
         logger.warning("Could not load source details for Nexus contact delivery (%s)",
                        source_key, exc_info=True)
     try:
-        nexus_contact_delivery.enqueue_identity(db, user, source_key, identity)
+        nexus_contact_delivery.enqueue_identity(db, user, source_key, identity, employer_id=employer_id)
     except Exception:
         # The contact lookup and credit charge must still complete if Nexus is down.
         logger.exception("Could not queue Nexus delivery for found contact (%s)", source_key)
@@ -408,7 +408,8 @@ def _directory_match(job_id: str, name: str, location: str, npi: str, match) -> 
                   "candidate_id": match.candidate_id, "source": match.source,
                   "email_found": bool(match.email), "phone_found": bool(match.phone)},
         ))
-        _queue_found_contact(db, user, f"npi:{npi}", name, location, match)
+        _queue_found_contact(db, user, f"npi:{npi}", name, location, match,
+                             employer_id=job.employer_id)
 
 
 async def _run_directory_one(job_id: str) -> None:

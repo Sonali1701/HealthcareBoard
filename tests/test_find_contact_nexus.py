@@ -90,3 +90,39 @@ def test_repeated_lookups_queue_only_one_delivery_per_nexus_tenant():
             assert rows[0].payload["email"] == "jane@example.org"
     finally:
         engine.dispose()
+
+
+def test_same_identity_across_tabs_and_tenant_boundary():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            user = User(email="recruiter@example.org", medhunt_nexus_enabled=True)
+            db.add(user)
+            db.flush()
+            employer = Employer(owner_user_id=user.user_id, org_name="Test Clinic")
+            db.add(employer)
+            db.flush()
+            integration = AtsOrganizationIntegration(
+                employer_id=employer.employer_id, provider="nexus",
+                settings_encrypted="test", status="connected",
+            )
+            db.add(integration)
+            db.flush()
+            payload = {"first_name": "Test", "last_name": "User", "email": "test@example.org"}
+            assert not nexus_contact_delivery.enqueue_identity(
+                db, user, "npi:1234567890", payload, employer_id="wrong-tenant")
+            assert nexus_contact_delivery.enqueue_identity(db, user, "npi:1234567890", payload)
+            row = db.scalar(select(NexusContactDelivery))
+            row.status = "delivered"
+            db.flush()
+            payload["email"] = "TEST@example.org"
+            assert nexus_contact_delivery.enqueue_identity(db, user, "profile:abc", payload)
+            other = db.scalar(select(NexusContactDelivery).where(
+                NexusContactDelivery.source_key == "profile:abc"))
+            assert nexus_contact_delivery._prior_delivery(db, other) == "delivered"
+            row.status = "review"
+            db.flush()
+            assert nexus_contact_delivery._prior_delivery(db, other) == "review"
+    finally:
+        engine.dispose()

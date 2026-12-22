@@ -192,7 +192,14 @@ def enqueue_data_lookups(body: LookupRequest, user: CurrentUser, db: DbSession):
     jobs = []
     for key in keys:
         if key in existing:
-            jobs.append(existing[key]); continue
+            cached = existing[key]
+            if (cached.found and cached.status == "completed"
+                    and getattr(user, "medhunt_nexus_enabled", False)):
+                from ..services.contact_lookup_queue import _queue_found_contact
+                _queue_found_contact(db, user, key, cached.lookup_name,
+                                     cached.lookup_location or "", cached)
+            jobs.append(cached)
+            continue
         r = records[key]
         name = " ".join(str(r[v]).strip() for v in ("first_name", "last_name") if r[v] and str(r[v]).strip())
         if len(name.split()) < 2 and r["full_name"]:

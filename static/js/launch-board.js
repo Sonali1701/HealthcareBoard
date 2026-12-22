@@ -400,6 +400,13 @@
          || id === "jobai" || id === "credentials") && isRecruiter()) id = "dashboard";
     // The admin console is for platform admins only.
     if (id === "admin" && !isAdmin()) id = "dashboard";
+    if (S.activePage==="medhuntreplies" && id!=="medhuntreplies"){
+      clearInterval(inbox.timer);
+      ++inbox.listSeq;
+      ++inbox.threadSeq;
+      $("#my-medhunt-replies").replaceChildren();
+      inbox.items=[];
+    }
     S.activePage = id;
     stopLivePagePolling();
     if (id !== "messages") stopMessagePolling();
@@ -417,7 +424,11 @@
     if (id === "community") loadFeed();
     if (id === "notifications") { loadNotifications(); refreshNotificationBadge(); startLivePagePolling(id); }
     if (id === "messages") loadMessages(threadId);
-    if (id === "medhuntreplies") loadMyMedhuntReplies();
+    if (id === "medhuntreplies"){
+      clearInterval(inbox.timer);
+      loadMyMedhuntReplies();
+      inbox.timer=setInterval(refreshInboxAccess, 10000);
+    }
     if (id === "pools"){
       if (poolId) openPool(poolId);
       else loadPools();
@@ -426,7 +437,7 @@
     if (id === "orgadmin") loadOrgAdmin();
     if (id === "analytics") { enterAnalytics(); startLivePagePolling(id); }
     if (id === "calculator") loadPayCalculator();
-    if (id === "outreach") loadOutreach();
+    if (id === "outreach") loadOutreach("campaigns");
     if (id === "credits") loadCredits();
     if (id === "applications") loadApplications();
     if (id === "submissions") loadSubmissions();
@@ -506,7 +517,7 @@
       const items = data.items || [];
       box.innerHTML = `${items.some(item => item.has_reply) ? `<div class="row" style="justify-content:flex-end;margin-bottom:10px"><button class="btn small" data-medhunt-bulk="${esc(employerId)}">Assign selected replies</button></div>` : ""}<div class="table-wrap"><table class="table"><thead><tr><th><input type="checkbox" data-medhunt-select-all aria-label="Select candidate replies"></th><th>Candidate</th><th>Started by</th><th>Candidate replied?</th><th>Assigned recruiter</th><th>Recruiter replied?</th><th>Last activity</th><th></th></tr></thead>
         <tbody>${items.length ? items.map(c => `<tr>
-          <td><input type="checkbox" data-medhunt-select="${Number(c.id)}" data-candidate-id="${esc(c.candidate_id)}" ${c.has_reply && !(Number(c.last_outbound_at || 0) > Number(c.last_reply_at || 0)) && c.status !== "opted_out" ? "" : "disabled"}></td>
+          <td><input type="checkbox" data-medhunt-select="${Number(c.id)}" data-assigned="${esc(c.assigned_recruiter_id || "")}" data-candidate-id="${esc(c.candidate_id)}" ${c.has_reply && !(Number(c.last_outbound_at || 0) > Number(c.last_reply_at || 0)) && c.status !== "opted_out" ? "" : "disabled"}></td>
           <td>${esc(c.candidate_name || "Candidate")}</td><td>${esc(c.initiated_by_email || "Unknown user")}</td><td>${c.has_reply ? `Yes · ${esc(medhuntDate(c.last_reply_at))}` : "No reply yet"}${c.status === "opted_out" ? ` · <b>STOP</b>` : ""}</td>
           <td>${esc(c.assigned_recruiter_email || "Unassigned")}</td>
           <td>${Number(c.last_outbound_at || 0) > Number(c.last_reply_at || 0) ? `Yes · ${esc(c.last_outbound_user_email || "team member")}` : "No"}</td>
@@ -514,7 +525,7 @@
           <td><button class="btn small" data-medhunt-conversation="${Number(c.id)}" data-medhunt-org="${esc(employerId)}">Review thread</button></td>
         </tr>`).join("") : `<tr><td colspan="8">No outreach conversations yet.</td></tr>`}</tbody></table></div>`;
       const selectAll = box.querySelector("[data-medhunt-select-all]");
-      if (selectAll) selectAll.onchange = () => box.querySelectorAll("[data-medhunt-select]").forEach(item => { item.checked = selectAll.checked; });
+      if (selectAll) selectAll.onchange = () => box.querySelectorAll("[data-medhunt-select]").forEach(item => { if (!item.disabled) item.checked = selectAll.checked; });
       const bulk = box.querySelector("[data-medhunt-bulk]");
       if (bulk) bulk.onclick = () => openMedhuntBulkAssign(box, employerId);
     } catch(e) { box.innerHTML = errorState("Could not load candidate replies.", e.message); }
@@ -565,19 +576,261 @@
     } catch(e) { box.innerHTML = errorState("Could not load CEIPAL activity.", e.message); }
   }
 
-  async function loadMyMedhuntReplies(){
+  // The inbox is scoped to the signed-in recruiter. Keep unsent drafts only in memory.
+  const inbox = {listSeq:0, threadSeq:0, selected:null, tab:"all", query:"", owner:"",
+    drafts:new Map(), sending:new Set(), items:[]};
+  const smsLabels = {all:"All",waiting:"Needs reply",answered:"Replied",stopped:"Opted out",received:"Received"};
+  function smsTime(value){
+    if (!value) return 0;
+    const n = Number(value);
+    return (Number.isFinite(n) ? n*(n<1e12?1000:1) : Date.parse(value)) || 0;
+  }
+  function smsDate(value){
+    const time = smsTime(value);
+    return time ? new Date(time).toLocaleString([], {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}) : "";
+  }
+  function smsState(c){
+    if (c.status==="opted_out") return "stopped";
+    const last = smsTime(c.last_reply_at);
+    if (!last) return "received";
+    return smsTime(c.last_outbound_at)>last ? "answered" : "waiting";
+  }
+  function smsTag(c){
+    const state = smsState(c);
+    return `<span class="contact-tag ${state==="waiting"?"amber":state==="answered"?"mint":state==="stopped"?"grey":""}">${smsLabels[state]}</span>`;
+  }
+  function smsMine(c){
+    return c.assigned_recruiter_id ? String(c.assigned_recruiter_id)===String(S.user.user_id) :
+      !!c.assigned_recruiter_email && c.assigned_recruiter_email.toLowerCase()===S.user.email?.toLowerCase();
+  }
+  const smsOwner = c => smsMine(c) ? "Assigned to you" : c.assigned_recruiter_email ||
+    (c.assigned_recruiter_id ? "Assigned to teammate" : "Unassigned");
+  const smsName = c => c.candidate_name || "Candidate";
+  function smsInitials(c){
+    return `<span class="org-initials">${esc(smsName(c).trim().split(/\s+/).slice(0,2).map(s=>s[0]).join("").toUpperCase())}</span>`;
+  }
+  function refreshInboxAccess(){
+    if (S.activePage==="medhuntreplies" && !document.hidden && !$("#sms-refresh").disabled &&
+        !inbox.sending.size && !inbox.checking && $("#sms-list")) loadMyMedhuntReplies(true,true);
+  }
+  document.addEventListener("visibilitychange",refreshInboxAccess);
+  window.addEventListener("focus",refreshInboxAccess);
+
+  async function loadMyMedhuntReplies(keep=false,quiet=false){
     const box = $("#my-medhunt-replies");
-    if (!box) return;
-    box.innerHTML = loading("Loading your candidate replies...");
+    const seq = ++inbox.listSeq;
+    if (!keep) Object.assign(inbox,{selected:null,tab:"all",query:"",owner:""});
+    const wasOpen = keep && box.classList.contains("reading");
+    const refresh = $("#sms-refresh");
+    inbox.checking=true;
+    if (!quiet) refresh.disabled = true;
+    refresh.onclick = ()=>loadMyMedhuntReplies(true);
+    if (!quiet){
+      ++inbox.threadSeq;
+      box.innerHTML = loading("Loading candidate replies…");
+    }
     try {
       const data = await get("/api/extension/medhunt/my-replies");
-      const items = data.items || [];
-      box.innerHTML = `<div class="table-wrap"><table class="table"><thead><tr><th>Candidate</th><th>Status</th><th>Assigned to</th><th>Last reply</th><th></th></tr></thead><tbody>${items.length ? items.map(c => `<tr><td>${esc(c.candidate_name || "Candidate")}</td><td>${esc(c.status)}${c.status === "opted_out" ? " · STOP" : ""}</td><td>${esc(c.assigned_recruiter_email || "Unassigned")}</td><td>${esc(medhuntDate(c.last_reply_at || c.last_message_at || c.updated))}</td><td><button class="btn small" data-medhunt-conversation="${Number(c.id)}" data-medhunt-view="1">View reply</button></td></tr>`).join("") : `<tr><td colspan="5">No replies assigned to you yet.</td></tr>`}</tbody></table></div>`;
-    } catch(e) { box.innerHTML = errorState("Could not load your candidate replies.", e.message); }
+      if (seq!==inbox.listSeq || S.activePage!=="medhuntreplies") return;
+      const items = (data.items || []).filter(c=>c.assigned_recruiter_id ?
+        smsMine(c) : String(c.initiated_by)===String(S.user.user_id))
+        .sort((a,b)=>smsTime(b.last_reply_at)-smsTime(a.last_reply_at));
+      if (quiet && !data.oversight && JSON.stringify(items)===JSON.stringify(inbox.items)) return;
+      ++inbox.threadSeq;
+      inbox.items = items;
+      if (data.oversight){
+        inbox.drafts.clear();
+        box.innerHTML=poolEmpty("people-group","Manage replies in Organization",
+          "Review SMS conversations and assign unanswered replies from Activity.","sms-overview","Open SMS conversations");
+        box.onclick=e=>{
+          if (e.target.id==="sms-overview"){
+            S.openSmsActivity=true;
+            showPage("orgadmin");
+          }
+        };
+        return;
+      }
+      const ids = new Set(inbox.items.map(c=>c.id));
+      for (const id of inbox.drafts.keys()) if (!ids.has(id)) inbox.drafts.delete(id);
+      if (!inbox.items.length){
+        box.innerHTML = poolEmpty("comments","No candidate replies yet","Replies to your SMS conversations and those assigned to you will appear here.");
+        return;
+      }
+      box.innerHTML = `<div id="sms-tools">
+        <nav class="work-tabs" aria-label="Filter by reply status">${["all","waiting","answered","stopped"].map(k=>`<button data-inbox-tab="${k}">
+          ${smsLabels[k]} <b>${k==="all"?inbox.items.length:inbox.items.filter(c=>smsState(c)===k).length}</b></button>`).join("")}</nav>
+        <select id="sms-owner" aria-label="Assignment"><option value="">All assignments</option><option value="me">Assigned to me</option>
+          <option value="none">Started by me · unassigned</option></select>
+        </div>
+        <div class="sms-layout work-card">
+          <aside><div>${contactSearch("sms-search","Search candidates or recruiters")}</div>
+            <div id="sms-list" aria-label="Conversations"></div></aside>
+          <section id="sms-thread" aria-label="Selected conversation"></section>
+        </div>`;
+      const search = $("#sms-search"), owner = $("#sms-owner");
+      search.value = inbox.query;
+      owner.value = inbox.owner;
+      search.oninput = owner.onchange = ()=>{inbox.query=search.value;inbox.owner=owner.value;smsList();};
+      box.onclick = e=>{
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.inboxTab){inbox.tab=b.dataset.inboxTab;smsList();}
+        if (b.id==="sms-reset"){
+          inbox.tab="all";
+          owner.value=search.value="";
+          search.oninput();
+        }
+        if (b.dataset.threadIndex!=null){
+          box.classList.add("reading");
+          smsThread(inbox.items[b.dataset.threadIndex]);
+          if ($("#sms-back")?.offsetWidth) $("#sms-back").scrollIntoView({block:"start"});
+        }
+        if (b.id==="sms-back"){
+          box.classList.remove("reading");
+          $("#sms-list [aria-current=true]")?.focus();
+        }
+      };
+      box.classList.toggle("reading",wasOpen);
+      smsList(true);
+    } catch(err){
+      if (seq!==inbox.listSeq) return;
+      ++inbox.threadSeq;
+      if ([403,404].includes(err.status)) inbox.drafts.clear();
+      inbox.items=[];
+      box.innerHTML=workError(err.status===403 ? err.message : "Couldn’t load candidate replies.");
+      box.onclick=e=>{if(e.target.closest("[data-work-retry]")) loadMyMedhuntReplies(true);};
+    } finally {
+      if (seq===inbox.listSeq) {refresh.disabled=false;inbox.checking=false;}
+    }
+  }
+  function smsList(force=false){
+    const {items,tab,owner,selected} = inbox;
+    const q = inbox.query.trim().toLowerCase(), list = $("#sms-list");
+    const matches = [];
+    $$("#sms-tools button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.inboxTab===tab)));
+    items.forEach((c,i)=>{
+      const assignment = smsMine(c) ? "me" : "none";
+      if ((tab==="all" || tab===smsState(c)) && (!owner || owner===assignment) &&
+          [smsName(c),smsOwner(c),c.assigned_recruiter_email].some(v=>v?.toLowerCase().includes(q))) matches.push(i);
+    });
+    if (!matches.length){
+      ++inbox.threadSeq;
+      inbox.selected=null;
+      $("#my-medhunt-replies").classList.remove("reading");
+      list.innerHTML=poolEmpty("magnifying-glass","No matches","Try a different name or filter.","sms-reset","Clear filters");
+      $("#sms-thread").innerHTML=poolEmpty("comments","No conversation selected","Choose a candidate to view their SMS history.");
+      return;
+    }
+    const first = matches.find(i=>items[i].id===selected) ?? matches[0];
+    list.innerHTML = matches.map(i=>{
+      const c=items[i];
+      return `<button data-thread-index="${i}" aria-current="${i===first}">
+        ${smsInitials(c)}<span><strong>${esc(smsName(c))}</strong><small>${esc(smsOwner(c))}</small>
+        <span>${smsTag(c)}<time title="Latest candidate reply">${esc(smsDate(c.last_reply_at))}</time></span></span></button>`;
+    }).join("");
+    if (force || items[first].id!==selected) smsThread(items[first]);
+  }
+  async function smsThread(c){
+    const id = c.id, seq = ++inbox.threadSeq, panel = $("#sms-thread");
+    inbox.selected = id;
+    $$("#sms-list button[data-thread-index]").forEach(b=>b.setAttribute("aria-current",String(inbox.items[b.dataset.threadIndex].id===id)));
+    const back = '<button class="report-link" id="sms-back"><i class="fas fa-arrow-left"></i> All conversations</button>';
+    const path = "/api/extension/medhunt/conversations/"+encodeURIComponent(id);
+    const active = ()=>seq===inbox.threadSeq && panel.isConnected && S.activePage==="medhuntreplies";
+    panel.innerHTML = back+loading("Loading conversation…");
+    try {
+      const d = await get(path);
+      if (!active()) return;
+      if (d.assigned_recruiter_id ? !smsMine(d) : String(d.initiated_by)!==String(S.user.user_id)){
+        inbox.drafts.delete(id);
+        panel.innerHTML=back+workError("This conversation is no longer assigned to you.");
+        $("[data-work-retry]",panel).onclick=()=>loadMyMedhuntReplies(true);
+        return;
+      }
+      const stopped = c.status==="opted_out" || d.status==="opted_out";
+      const messages = d.messages || [];
+      const locked = stopped ? "This candidate opted out of SMS. Replies are disabled." :
+        smsState(c)==="answered" ? "You’ve replied. Wait for the candidate’s next message." :
+        !d.can_reply ? "SMS replies are unavailable. Check your sender settings with an administrator." :
+        !messages.some(m=>m.direction==="inbound") ? "You can reply after the candidate sends a message." : "";
+      const who = {...c,...d};
+      if (stopped) who.status="opted_out";
+      panel.innerHTML = back+`<header>${smsInitials(who)}
+        <div><h2>${esc(smsName(who))}</h2><p>${esc([d.candidate_phone,smsOwner(who)].filter(Boolean).join(" · "))}</p></div>
+        ${smsTag(who)}</header>
+        <div class="sms-history" tabindex="0" aria-label="SMS history">
+        ${messages.map(m=>{
+          const incoming=m.direction==="inbound";
+          const sender=incoming ? smsName(who) : m.sender_user_id===S.user.user_id ? "You" : m.sender_name || "Recruiter";
+          return `<div class="sms-message ${incoming?"":"outgoing"}">
+            <small>${esc([sender,smsDate(m.created_at || m.created || m.sent_at || m.timestamp)].filter(Boolean).join(" · "))}</small>
+            <p>${esc(m.body || "")}</p></div>`;
+        }).join("") || "<p>No messages available.</p>"}</div>
+        ${locked ? `<div class="sms-locked"><i class="fas fa-lock"></i>${esc(locked)}</div>` :
+          `<form id="sms-compose"><textarea class="input" rows="2" maxlength="500" aria-label="SMS reply" placeholder="Write a reply…"></textarea>
+            <div><span><i class="far fa-comment-dots"></i> SMS · <span id="sms-count"></span> / 500</span>
+              <button class="tp-btn tp-primary" type="submit"><i class="fas fa-paper-plane"></i>Send reply</button></div>
+            <p role="alert" hidden></p></form>`}`;
+      const history = $(".sms-history",panel);
+      const bottom = ()=>{history.scrollTop=history.scrollHeight;};
+      bottom();
+      requestAnimationFrame(bottom);
+      const form=$("#sms-compose");
+      if (!form) return;
+      const input=$("textarea",form), submit=$("button",form), error=$("[role=alert]",form);
+      input.value=inbox.drafts.get(id)?.text || "";
+      input.oninput=()=>{
+        $("#sms-count").textContent=input.value.length;
+        submit.disabled=!input.value.trim() || inbox.sending.has(id);
+        if (input.value!==inbox.drafts.get(id)?.text) inbox.drafts.set(id,{text:input.value});
+      };
+      input.disabled=inbox.sending.has(id);
+      input.oninput();
+      form.onsubmit=async e=>{
+        e.preventDefault();
+        if (!active() || !input.value.trim() || inbox.sending.has(id)) return;
+        const draft=inbox.drafts.get(id);
+        draft.request ||= globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+        inbox.sending.add(id);
+        input.disabled=submit.disabled=true;
+        error.hidden=true;
+        let success=false;
+        try {
+          await post(path+"/reply",{message:draft.text.trim(),request_id:draft.request});
+          inbox.drafts.delete(id);
+          success=true;
+          toast("SMS sent.",{title:smsName(c)});
+        } catch(err){
+          if ([403,404].includes(err.status)){
+            inbox.drafts.delete(id);
+            if (S.activePage==="medhuntreplies") loadMyMedhuntReplies(true);
+            toast("Access changed. Refreshing your inbox.",{kind:"info"});
+          } else if (active()){error.hidden=false;error.textContent=err.message || "Couldn’t send your reply.";}
+          else toast(err.message,{kind:"err",title:"Could not send SMS"});
+        } finally {
+          inbox.sending.delete(id);
+          if (active() && !success){ input.disabled=submit.disabled=false;input.focus(); }
+          if (S.activePage==="medhuntreplies"){
+            if (success) loadMyMedhuntReplies(true);
+            else if (!active() && inbox.selected===id && !inbox.checking && $("#sms-thread")) smsThread(c);
+          }
+        }
+      };
+    } catch(err){
+      if (!active()) return;
+      if ([403,404].includes(err.status)){
+        inbox.drafts.delete(id);
+        inbox.items=inbox.items.filter(item=>item.id!==id);
+        smsList();
+        return;
+      }
+      panel.innerHTML=back+workError("Couldn’t open this conversation.");
+      $("[data-work-retry]",panel).onclick=()=>smsThread(c);
+    }
   }
 
   async function openMedhuntBulkAssign(box, employerId){
-      const selected = [...box.querySelectorAll("[data-medhunt-select]:checked")];
+      const selected = [...box.querySelectorAll("[data-medhunt-select]:checked:enabled")];
     if (!selected.length) return toast("Select at least one replied candidate.", {kind:"err"});
     const firstId = selected[0].dataset.medhuntSelect;
     try {
@@ -589,11 +842,13 @@
       $("#medhunt-bulk-confirm").onclick = async () => {
         const recruiter_user_id = $("#medhunt-bulk-recruiter").value;
         if (!recruiter_user_id) return toast("Choose a recruiter.", {kind:"err"});
+        $("#medhunt-bulk-confirm").disabled=true;
         let done = 0, failed = 0;
         for (const row of selected) {
           try {
             await post("/api/extension/medhunt/conversations/assign" + path, {
               conversation_id: row.dataset.medhuntSelect,
+              expected_recruiter_id:row.dataset.assigned,
               candidate_id: row.dataset.candidateId,
               recruiter_user_id,
             });
@@ -608,7 +863,6 @@
   }
 
   async function openMedhuntConversation(button){
-    if (button.dataset.medhuntView) return viewMedhuntConversation(button);
     const id = Number(button.dataset.medhuntConversation);
     const employerId = button.dataset.medhuntOrg || "";
     try {
@@ -618,59 +872,39 @@
         get(`/api/extension/medhunt/conversations/${id}/recruiters${path}`),
       ]);
       const messages = conversation.messages || [];
+      const assignable = conversation.can_assign && recruiters.items?.length;
+      const notice = conversation.status==="opted_out" ? "This candidate opted out of SMS." :
+        !conversation.can_assign ? "Only unanswered replies can be reassigned." :
+        !assignable ? "No eligible recruiters are available." : "Only the current recruiter can reply.";
       $("#modal-root").innerHTML = `<div class="modal"><div class="modal-card form-card">
         <div class="modal-head"><strong>${esc(conversation.candidate_name || "Candidate reply")}</strong><button class="icon-btn" data-close-modal><i class="fas fa-xmark"></i></button></div>
         <div class="dlg-body"><div class="msg-bubbles" style="max-height:38vh;overflow:auto">${messages.map(m => `<p><b>${m.direction === "inbound" ? "Candidate" : esc(m.sender_name || "Recruiter")}:</b> ${esc(m.body || "")}</p>`).join("")}</div>
-          ${conversation.status === "opted_out" ? `<p class="muted">This candidate opted out. Replies are disabled.</p>` : conversation.can_reply ? `<label>Reply to candidate<textarea class="input" id="medhunt-reply" rows="3" maxlength="500" placeholder="Write a reply…"></textarea></label><button class="btn" id="medhunt-reply-send">Send reply</button>` : `<p class="muted">Only the original or assigned recruiter can reply. Reassign the unanswered candidate reply to another teammate above.</p>`}
-          <label>Assign recruiter<select class="input" id="medhunt-recruiter"><option value="">Choose recruiter</option>${(recruiters.items || []).map(r => `<option value="${esc(r.user_id)}"${r.user_id === conversation.assigned_recruiter_id ? " selected" : ""}>${esc(r.name || r.email)}</option>`).join("")}</select></label></div>
-        <div class="dlg-foot"><button class="btn ghost" data-close-modal>Close</button><button class="btn primary" id="medhunt-assign">Assign recruiter</button></div>
+          <p class="muted">${notice}</p>
+          ${assignable ? `<label>Assign recruiter<select class="input" id="medhunt-recruiter"><option value="">Choose recruiter</option>${recruiters.items.map(r => `<option value="${esc(r.user_id)}"${r.user_id === conversation.assigned_recruiter_id ? " selected" : ""}>${esc(r.name || r.email)}</option>`).join("")}</select></label>` : ""}</div>
+        <div class="dlg-foot"><button class="btn ghost" data-close-modal>Close</button>
+          ${assignable ? '<button class="btn primary" id="medhunt-assign">Assign recruiter</button>' : ""}</div>
       </div></div>`;
-      bindMedhuntReply(id, employerId, () => openMedhuntConversation(button));
-      $("#medhunt-assign").onclick = async () => {
+      if (!assignable) return;
+      const assignButton = $("#medhunt-assign");
+      assignButton.onclick = async () => {
         const recruiter_user_id = $("#medhunt-recruiter").value;
         if (!recruiter_user_id) return toast("Choose a recruiter.", {kind:"err"});
         try {
+          assignButton.disabled=true;
           await post("/api/extension/medhunt/conversations/assign" + medhuntPath(employerId), {
             conversation_id:String(id), candidate_id:String(conversation.candidate_id),
+            expected_recruiter_id:String(conversation.assigned_recruiter_id || ""),
             recruiter_user_id,
           });
           $("#modal-root").innerHTML = "";
           toast("Candidate reply assigned.", {title:"Candidate replies"});
           loadMedhuntReplies(employerId ? "#org-medhunt-replies" : "#admin-medhunt-replies", employerId);
-        } catch(e) { toast(e.message || "Could not assign recruiter.", {kind:"err"}); }
+        } catch(e) {
+          assignButton.disabled=false;
+          toast(e.message || "Could not assign recruiter.", {kind:"err"});
+        }
       };
     } catch(e) { toast(e.message || "Could not open candidate reply.", {kind:"err"}); }
-  }
-
-  async function viewMedhuntConversation(button){
-    const id = Number(button.dataset.medhuntConversation);
-    try {
-      const conversation = await get(`/api/extension/medhunt/conversations/${id}`);
-      const messages = conversation.messages || [];
-      $("#modal-root").innerHTML = `<div class="modal"><div class="modal-card form-card"><div class="modal-head"><strong>${esc(conversation.candidate_name || "Candidate reply")}</strong><button class="icon-btn" data-close-modal><i class="fas fa-xmark"></i></button></div><div class="dlg-body"><p class="muted">${esc(conversation.candidate_phone || "")}</p><div class="msg-bubbles" style="max-height:48vh;overflow:auto">${messages.map(m => `<p><b>${m.direction === "inbound" ? "Candidate" : esc(m.sender_name || "Recruiter")}:</b> ${esc(m.body || "")}</p>`).join("")}</div>${conversation.status === "opted_out" ? `<p class="muted">This candidate opted out. Replies are disabled.</p>` : conversation.can_reply ? `<label>Reply to candidate<textarea class="input" id="medhunt-reply" rows="3" maxlength="500" placeholder="Write a reply…"></textarea></label><button class="btn primary" id="medhunt-reply-send">Send reply</button>` : `<p class="muted">Only the original or assigned recruiter can reply.</p>`}</div><div class="dlg-foot"><button class="btn ghost" data-close-modal>Close</button></div></div></div>`;
-      bindMedhuntReply(id, "", () => viewMedhuntConversation(button));
-    } catch(e) { toast(e.message || "Could not open candidate reply.", {kind:"err"}); }
-  }
-
-  function bindMedhuntReply(conversationId, employerId, onSent){
-    const button = $("#medhunt-reply-send"), input = $("#medhunt-reply");
-    if (!button || !input) return;
-    const requestId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-    button.onclick = async () => {
-      const message = input.value.trim();
-      if (!message) return toast("Write a reply first.", {kind:"err"});
-      button.disabled = true;
-      try {
-        await post(`/api/extension/medhunt/conversations/${conversationId}/reply${medhuntPath(employerId)}`, {
-          message, request_id: requestId,
-        });
-        toast("Reply sent.", {title:"Candidate conversation"});
-        onSent?.();
-      } catch(e){
-        toast(e.message || "Could not send reply.", {title:"Candidate conversation", kind:"err"});
-        button.disabled = false;
-      }
-    };
   }
 
   async function loadAdminLogins(){
@@ -2448,7 +2682,11 @@
     });
     panel.querySelectorAll("[data-work-retry]").forEach(b=>b.onclick=loadOrgAdmin);
     labelWorkTables(panel);
-    show(orgView.tab);
+    if (S.openSmsActivity){
+      S.openSmsActivity=false;
+      orgView.activity="replies";
+      show("activity");
+    } else show(orgView.tab);
   }
   async function loadOrgAdmin(){
     const box = $("#orgadmin-panel");
@@ -2571,9 +2809,10 @@
           ${m.can_manage_member ? `<button class="btn ghost small" data-member-teams="${esc(m.user_id)}" data-member-email="${esc(m.email || m.name || "member")}"><i class="fas fa-people-group"></i>Manage</button>` : ""}</div>
         ${qsLimitCell}
         ${perms.settings && atsResult ? `<div><h4>Candidate ATS</h4><select class="tm-role" aria-label="Candidate ATS" data-member-ats="${esc(m.user_id)}">
+          <option value="" disabled${!m.ats_destination ? " selected" : ""}>No ATS selected</option>
           ${["nexus","ceipal"].map(provider => {
             const connected = !!atsIntegrationByProvider.get(provider)?.connected;
-            const selected = (m.ats_destination || "nexus") === provider;
+            const selected = m.ats_destination === provider;
             return `<option value="${provider}"${selected ? " selected" : ""}${!connected && !selected ? " disabled" : ""}>${provider === "ceipal" ? "CEIPAL" : "Nexus"}${connected ? "" : " (not connected)"}</option>`;
           }).join("")}</select></div>` : ""}
         ${perms.medhunt_credits ? `<div><h4>Extension credits</h4><b>${balance}</b>
@@ -4920,7 +5159,7 @@
     const tmplNew = $("#tmpl-new");
     if (tmplNew) tmplNew.onclick = () => newTemplate();
     const campNew = $("#camp-new");
-    if (campNew) campNew.onclick = newCampaign;
+    if (campNew) campNew.onclick = () => newCampaign();
     wireMessages();
     $("#resume-drop").onclick = () => $("#resume-file").click();
     $("#resume-file").onchange = () => { if ($("#resume-file").files[0]) uploadResume($("#resume-file").files[0]); };
@@ -5997,100 +6236,127 @@
   }
 
   // --- Outreach ------------------------------------------------------------
-  function campCard(c){
-    return `<div class="camp-card" data-camp="${c.campaign_id}">
-      <div class="camp-head">
-        <h3>${esc(c.name)}</h3>
-        <span class="status-pill ${c.status === "sent" ? "ok" : ""}">${esc(c.status)}</span>
-        <span class="spacer"></span>
-        ${c.status !== "sent" ? `<button class="btn small primary" data-send="${c.campaign_id}"><i class="fas fa-paper-plane"></i>Send</button>` : ""}
-      </div>
-      <p class="camp-subject">${esc(c.subject)}</p>
-      <div class="camp-stats">
-        <span><b>${c.total}</b>recipients</span>
-        <span><b>${c.sent}</b>sent</span>
-        <span><b>${c.skipped}</b>skipped</span>
-        <span><b>${c.opened}</b>opened</span>
-        <span><b>${c.open_rate}%</b>open rate</span>
-        <span><b>${c.replied}</b>replied</span>
-      </div>
+  const mail = {seq:0, tab:"campaigns", campaigns:[], fields:[], enabled:false, sending:new Set()};
+  const mailQueued = c => Math.max(0,c.total - c.skipped - c.failed - c.sent);
+  const mailStatus = c => !mailQueued(c) ? (c.sent ? "Complete" : c.failed ? "Failed" : "No recipients") :
+    c.status === "sending" || c.sent || c.failed ? "Partial" : "Draft";
+  const mailRate = c => c.sent ? +(100*c.opened/c.sent).toFixed(1)+"%" : "—";
+  function mailBadge(c){
+    const state = mailStatus(c);
+    return `<span class="contact-tag ${state==="Complete"?"mint":state==="Partial" || state==="Failed"?"amber":""}">${state}</span>`;
+  }
+  function contactSearch(id,placeholder){
+    return `<label class="tp-search"><i class="fas fa-magnifying-glass"></i>
+      <input type="search" id="${id}" placeholder="${placeholder}" aria-label="${placeholder}"></label>`;
+  }
+  function mailRow(c){
+    const created = c.created_at ? new Date(c.created_at).toLocaleDateString([], {month:"short",day:"numeric",year:"numeric"}) : "";
+    return `<button class="mail-line" data-camp="${esc(c.campaign_id)}">
+      <span class="mail-name"><strong>${esc(c.name)}</strong><small>Created ${esc(created)} · ${c.total.toLocaleString()} recipients${c.failed ? ` <span class="mail-warning">· ${c.failed} failed</span>` : ""}</small></span>
+      ${mailBadge(c)}
+      <span data-label="Sent">${c.sent.toLocaleString()}</span>
+      <span class="mail-rate" data-label="Open rate">${mailRate(c)}
+        <span><i style="width:${Math.min(100,100*c.opened/(c.sent || 1))}%"></i></span></span>
+      <span data-label="Replies">${c.replied.toLocaleString()}</span>
+      <i class="fas fa-chevron-right" aria-hidden="true"></i></button>`;
+  }
+  function mailTemplate(t,i,starter){
+    return `<article class="work-card mail-template">
+      <div><span class="work-icon"><i class="fas fa-${starter?["handshake","suitcase","clock","map-location-dot","rotate"][i]:"envelope-open-text"}"></i></span>
+      <h3>${esc(t.name)}</h3></div>
+      <strong>${esc(t.subject)}</strong><p>${esc(starter ? t.desc : t.body)}</p>
+      <footer>${starter ? `<button class="tp-btn" data-starter="${i}">Customize <i class="fas fa-arrow-right"></i></button>` :
+          `<button class="tp-btn" data-use="${i}"><i class="far fa-paper-plane"></i>Use template</button>
+           <button class="tp-btn" data-copy="${i}" aria-label="View or copy ${esc(t.name)}" title="View or copy"><i class="far fa-copy"></i></button>
+           <button class="tp-btn" data-remove="${i}" aria-label="Delete ${esc(t.name)}" title="Delete"><i class="far fa-trash-can"></i></button>`}
+      </footer></article>`;
+  }
+  function mailTabs(tab){
+    mail.tab = tab;
+    const isList = tab === "campaigns", starter = tab === "starters";
+    const items = isList ? mail.campaigns : starter ? BUILTIN_TEMPLATES : S.templates;
+    const panel = $("#mail-panel");
+    $$("#mail-nav button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mailTab===tab)));
+    const toolbar = `<div class="mail-bar"><h2 id="mail-count" aria-live="polite"></h2>
+      ${contactSearch("mail-search",isList?"Search campaigns or subjects":"Search templates")}
+      ${isList ? `<select id="mail-state" aria-label="Campaign status"><option value="">All statuses</option>
+        ${["Draft","Partial","Complete","Failed","No recipients"].map(s=>`<option>${s}</option>`).join("")}</select>` : ""}
     </div>`;
-  }
-  async function loadOutreach(){
-    const box = $("#outreach-body"), banner = $("#outreach-banner");
-    box.innerHTML = loading("Loading outreach...");
-    try {
-      const [camps, tmpls] = await Promise.all([
-        get("/api/outreach/campaigns"), get("/api/outreach/templates")]);
-      S.templates = tmpls.items || [];
-      banner.innerHTML = camps.email_configured ? "" : `<div class="warn-banner">
-        <i class="fas fa-triangle-exclamation"></i>
-        <div><b>No mail provider connected.</b> Campaigns run end to end and record
-        every send, but nothing is delivered. Set <code>email_enabled</code> and
-        <code>sendgrid_api_key</code> (plus a verified sending domain) to send for real.</div></div>`;
-      $("#outreach-sub").textContent = `${camps.items.length} campaign${camps.items.length === 1 ? "" : "s"} · ${S.templates.length} template${S.templates.length === 1 ? "" : "s"}`;
-      box.innerHTML = `
-        <div class="an-section"><h2>Templates</h2>
-          ${S.templates.length
-            ? S.templates.map(t => `<span class="tmpl-chip"><b>${esc(t.name)}</b>
-                <button class="drop" data-tmpl-del="${t.template_id}" title="Delete"><i class="fas fa-xmark"></i></button></span>`).join("")
-            : `<p class="muted" style="font-size:13px">No templates yet.</p>`}
-          <div class="merge-hint">Merge fields: ${(tmpls.merge_fields || []).map(f => `<code>{{${f}}}</code>`).join(" ")}</div>
-        </div>
-        <div class="an-section"><h2>Starter templates</h2>
-          <p class="muted" style="font-size:13px;margin:0 0 12px">Proven outreach messages — click <b>Use</b> to add one to your templates, then tweak it.</p>
-          <div class="starter-grid">
-            ${BUILTIN_TEMPLATES.map((t, i) => `<div class="starter-card">
-              <div class="starter-name">${esc(t.name)}</div>
-              <div class="starter-desc">${esc(t.desc)}</div>
-              <div class="starter-subj"><i class="fas fa-envelope"></i>${esc(t.subject)}</div>
-              <button class="btn ghost small" data-builtin="${i}"><i class="fas fa-plus"></i>Use</button>
-            </div>`).join("")}
-          </div>
-        </div>
-        <div class="an-section"><h2>Campaigns</h2>
-          ${camps.items.length ? camps.items.map(campCard).join("")
-            : `<div class="match-empty"><i class="fas fa-paper-plane"></i><h3>No campaigns yet</h3>
-               <p>Create a template, then run a campaign against one of your talent pools.</p></div>`}
-        </div>`;
-      $$("#outreach-body [data-send]").forEach(b => b.onclick = e => { e.stopPropagation(); sendCampaign(b.dataset.send); });
-      $$("#outreach-body [data-tmpl-del]").forEach(b => b.onclick = async e => {
-        e.stopPropagation();
-        try { await del(`/api/outreach/templates/${b.dataset.tmplDel}`); loadOutreach(); }
-        catch(err) { toast(err.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
+    if (!items.length){
+      panel.innerHTML = isList && S.templates.length ?
+        poolEmpty("paper-plane","Create your first campaign","Choose a talent pool and review eligible recipients before sending.","mail-build","New campaign") :
+        poolEmpty("envelope-open-text",isList?"Start your first campaign":"No saved templates","Write a new email template or customize one of the starters.","mail-start","Browse starters");
+      return;
+    }
+    panel.innerHTML = (isList ? `<div class="work-card">${toolbar}
+      <div class="mail-line mail-labels" aria-hidden="true"><span>Campaign</span><span>Status</span><span>Sent</span><span>Open rate</span><span>Replies</span></div>
+      <div id="mail-items">${items.map(mailRow).join("")}</div>` :
+      `<div>${toolbar}<div class="mail-grid" id="mail-items">${items.map((t,i)=>mailTemplate(t,i,starter)).join("")}</div>`) +
+      `<div id="mail-none" hidden>${poolEmpty("magnifying-glass","No matches","Try another search or clear your filters.","mail-clear","Clear filters")}</div></div>`;
+    const input = $("#mail-search"), state = $("#mail-state"), rows = [...$("#mail-items").children];
+    function filter(){
+      const q = input.value.trim().toLowerCase();
+      let n = 0;
+      items.forEach((item,i)=>{
+        rows[i].hidden = !(item.name+" "+item.subject).toLowerCase().includes(q) ||
+          !!(state?.value && state.value !== mailStatus(item));
+        if (!rows[i].hidden) n++;
       });
-      $$("#outreach-body [data-builtin]").forEach(b => b.onclick = () =>
-        newTemplate(BUILTIN_TEMPLATES[+b.dataset.builtin]));
-      $$("#outreach-body .camp-card").forEach(c => c.onclick = () => openCampaign(c.dataset.camp));
-    } catch(e) { box.innerHTML = errorState("Could not load outreach"); }
+      $("#mail-none").hidden = !!n;
+      if (isList) $(".mail-labels").hidden = !n;
+      $("#mail-count").textContent = n+" "+(isList?"campaign":starter?"starter":"template")+(n===1?"":"s");
+    }
+    input.oninput = filter;
+    if (state) state.onchange = filter;
+    $("#mail-clear").onclick = ()=>{input.value=""; if(state) state.value="";filter();input.focus();};
+    filter();
   }
-  async function newTemplate(preset){
-    const DEFAULT_BODY = ["Hi {{first_name}},", "",
-      "I'm recruiting for {{specialty}} roles near {{city}}. With your "
-      + "{{years_experience}} years of experience I thought it might be a fit.", "",
-      "Would you be open to a quick chat?"].join("\n");
-    const v = await formDialog({
-      title: preset ? "Use starter template" : "New email template",
-      intro: "Merge fields like {{first_name}}, {{specialty}} and {{city}} are filled "
-           + "per recipient when the campaign sends. Edit anything before saving.",
-      submit: "Save template",
-      fields: [
-        {name:"name", label:"Template name", required:true, wide:true, placeholder:"ICU intro",
-         value: preset ? preset.name : ""},
-        {name:"subject", label:"Subject line", required:true, wide:true,
-         value: preset ? preset.subject : "{{specialty}} roles near {{city}}"},
-        {name:"body", label:"Message", type:"textarea", required:true, wide:true,
-         value: preset ? preset.body : DEFAULT_BODY},
-      ],
-    });
-    if (!v) return;
+  async function loadOutreach(tab=mail.tab){
+    const seq = ++mail.seq, box = $("#outreach-body");
+    $("#outreach-banner").replaceChildren();
+    $("#tmpl-new").disabled = $("#camp-new").disabled = true;
+    box.innerHTML = loading("Loading outreach…");
     try {
-      await post("/api/outreach/templates", {name:v.name, subject:v.subject, body:v.body});
-      toast("Ready to use in a campaign.", {title:"Template saved"});
-      loadOutreach();
-    } catch(e) {
-      toast(e.status === 409 ? "You already have a template with that name." : e.message,
-            {title:"Could not save", kind:"err"});
+      const [camps,templates] = await Promise.all([get("/api/outreach/campaigns"),get("/api/outreach/templates")]);
+      if (seq !== mail.seq || S.activePage !== "outreach") return;
+      S.templates = templates.items || [];
+      mail.fields = templates.merge_fields || [];
+      mail.campaigns = camps.items || [];
+      mail.enabled = !!camps.email_configured;
+      $("#tmpl-new").disabled = $("#camp-new").disabled = false;
+      if (!mail.enabled) $("#outreach-banner").innerHTML = `<div class="mail-note"><i class="fas fa-circle-info"></i>
+        <span><b>Preview only.</b> Ask your administrator to connect an email provider before sending campaigns.</span></div>`;
+      const sum = key=>mail.campaigns.reduce((n,c)=>n+c[key],0);
+      box.innerHTML = workMetrics([["Emails sent",sum("sent"),"paper-plane"],["Open rate",mailRate({sent:sum("sent"),opened:sum("opened")}),"envelope-open"],
+          ["Recorded replies",sum("replied"),"reply"],["Queued emails",mail.campaigns.reduce((n,c)=>n+mailQueued(c),0),"clock"]]) +
+        `<nav class="work-tabs" id="mail-nav" aria-label="Outreach sections">
+          <button data-mail-tab="campaigns"><i class="fas fa-paper-plane"></i>Campaigns</button>
+          <button data-mail-tab="saved"><i class="far fa-file-lines"></i>My templates <b>${S.templates.length}</b></button>
+          <button data-mail-tab="starters"><i class="fas fa-wand-magic-sparkles"></i>Starter library</button>
+        </nav><div id="mail-panel"></div>`;
+      box.onclick = async e=>{
+        const b = e.target.closest("button");
+        if (!b || b.disabled) return;
+        const d = b.dataset;
+        if (d.mailTab) mailTabs(d.mailTab);
+        if (d.camp) openCampaign(d.camp);
+        if (b.id==="mail-start") mailTabs("starters");
+        if (b.id==="mail-build") newCampaign();
+        if (d.use!=null) newCampaign(S.templates[d.use]);
+        if (d.starter!=null) newTemplate(BUILTIN_TEMPLATES[d.starter]);
+        if (d.copy!=null) newTemplate(S.templates[d.copy]);
+        if (d.remove!=null){
+          const t = S.templates[d.remove];
+          if (!await confirmDialog({title:"Delete template?",body:`Remove “${t.name}” from your templates? Existing campaigns keep their messages.`,danger:true,confirm:"Delete template"})) return;
+          try {await del("/api/outreach/templates/"+encodeURIComponent(t.template_id));loadOutreach("saved");}
+          catch(err){toast(err.message,{title:"Could not delete template",kind:"err"});}
+        }
+      };
+      mailTabs(tab);
+    } catch(err){
+      if (seq!==mail.seq) return;
+      box.innerHTML = workError("Couldn’t load outreach.");
+      box.onclick = e=>{if (e.target.closest("[data-work-retry]")) loadOutreach(tab);};
     }
   }
 
@@ -6141,70 +6407,138 @@
        "Are you open to hearing what's changed? Even a quick catch-up would be great.", "",
        "Best,"].join("\n")},
   ];
-  async function newCampaign(){
-    if (!S.pools.length){
-      try { S.pools = (await get("/api/pools")).items || []; } catch(e) { S.pools = []; }
-    }
-    if (!S.pools.length)
-      return toast("Create a talent pool first — a campaign sends to a pool.", {kind:"err"});
-    if (!S.templates.length) return toast("Create a template first.", {kind:"err"});
-    const v = await formDialog({
-      title: "New campaign",
-      intro: "Only candidates whose contact you have released can be emailed — the "
-           + "rest are skipped automatically.",
-      submit: "Build campaign",
-      fields: [
-        {name:"name", label:"Campaign name", required:true, wide:true,
-         value:S.pools[0].name + " — " + S.templates[0].name},
-        {name:"pool_id", label:"Send to pool", type:"select",
-         options:S.pools.map(p => [p.pool_id, p.name + " (" + p.member_count + ")"])},
-        {name:"template_id", label:"Template", type:"select",
-         options:S.templates.map(t => [t.template_id, t.name])},
-      ],
-    });
-    if (!v) return;
-    try {
-      const r = await post("/api/outreach/campaigns",
-        {name:v.name, pool_id:v.pool_id, template_id:v.template_id});
-      toast(r.ready_to_send + " ready to send, " + r.skipped
-            + " skipped (no released contact, no email, or opted out).",
-            {title:"Campaign built", ms:6500});
-      loadOutreach();
-    } catch(e) { toast(e.message, {title:"Could not build campaign", kind:"err"}); }
-  }
-  async function sendCampaign(id){
-    if (!await confirmDialog({
-      title: "Send campaign",
-      body: "Emails go out immediately to everyone on the list who has not "
-          + "opted out. Sending cannot be recalled.",
-      confirm: "Send now"})) return;
-    try {
-      const r = await post(`/api/outreach/campaigns/${id}/send`, {});
-      if (r.simulated) {
-        toast(`${r.would_send} recipient${r.would_send === 1 ? "" : "s"} ready to send. `
-              + "Nothing was delivered — no email provider is connected yet.",
-              {title:"Preview only", kind:"info", ms:8000});
-      } else {
-        toast(`Sent ${r.sent}, skipped ${r.skipped}, failed ${r.failed}.`,
-              {title:"Campaign sent", ms:7000});
+  function mailDialog(title,content,submit,save){
+    const root = $("#modal-root");
+    root.innerHTML = `<div class="modal"><div class="modal-card mail-dialog" role="dialog" aria-modal="true" aria-labelledby="mail-heading">
+      <div class="modal-head"><strong id="mail-heading">${esc(title)}</strong>
+        <button type="button" class="icon-btn" data-close-modal aria-label="Close"><i class="fas fa-xmark"></i></button></div>
+      <form id="mail-form"><div class="dlg-body">${content}<div role="alert" class="dlg-error"></div></div>
+        <div class="dlg-foot"><button type="button" class="tp-btn" data-close-modal>${submit?"Cancel":"Close"}</button>
+          ${submit?`<button type="submit" class="tp-btn tp-primary">${esc(submit)}</button>`:""}</div>
+      </form></div></div>`;
+    const form = $("#mail-form");
+    const dialog = $(".mail-dialog",root);
+    dialog.onkeydown = e=>{
+      if (e.key==="Escape") root.replaceChildren();
+      if (e.key==="Tab"){
+        const focusable=$("button:enabled,input,select,textarea",dialog);
+        const edge=e.shiftKey?focusable[0]:focusable.at(-1);
+        if (e.target===edge){
+          e.preventDefault();
+          (e.shiftKey?focusable.at(-1):focusable[0]).focus();
+        }
       }
-      loadOutreach();
-    } catch(e) { toast(e.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
+    };
+    form.onsubmit = async e=>{
+      e.preventDefault();
+      const b = form.querySelector('[type="submit"]');
+      if (!b || b.disabled) return;
+      b.disabled = true;
+      const data = Object.fromEntries(new FormData(form));
+      try {
+        if (Object.values(data).some(v=>!v.trim())) throw new Error("Fill in all fields.");
+        await save(data);
+        if (form.isConnected) root.replaceChildren();
+      } catch(err) {
+        if (form.isConnected) $(".dlg-error",form).textContent = err.message || "Please try again.";
+        else toast(err.message,{kind:"err"});
+      } finally {b.disabled = false;}
+    };
+    (form.querySelector("input,textarea,select") || root.querySelector("button")).focus();
+  }
+  function newTemplate(t){
+    mailDialog(t?.template_id?"Copy template":t?"Customize starter":"New email template",`
+      <label>Template name<input required name="name" class="input" maxlength="120" placeholder="Travel nurse introduction" value="${esc(t?.template_id?("Copy of "+t.name).slice(0,120):t?.name||"")}"></label>
+      <label>Subject line<input required name="subject" maxlength="300" class="input" value="${esc(t?.subject || "{{specialty}} roles near {{city}}")}"></label>
+      <label>Message<textarea required name="body" rows="7" class="input">${esc(t?.body || "Hi {{first_name}},\n\nI’m recruiting for {{specialty}} roles near {{city}}. Would you be open to a quick conversation this week?")}</textarea></label>
+      ${mail.fields.length?`<div class="mail-fields">Insert a field into the subject or message<div>${mail.fields.map(f=>
+        `<button type="button" data-field="${esc(f)}">${esc(f.replaceAll("_"," "))}</button>`).join("")}</div></div>`:""}`,
+      "Save template",async data=>{
+        await post("/api/outreach/templates", data);
+        toast("Your template is ready.",{title:"Template saved"});
+        loadOutreach("saved");
+      });
+    const form = $("#mail-form");
+    let editor = form.elements.body;
+    for (const field of [editor,form.elements.subject]) field.onfocus = ()=>{editor = field;};
+    form.querySelectorAll("[data-field]").forEach(b=>b.onclick=()=>{
+      editor.setRangeText("{{"+b.dataset.field+"}}",editor.selectionStart,editor.selectionEnd,"end");
+      editor.focus();
+    });
+  }
+  async function newCampaign(template){
+    if (!S.templates.length){
+      mailTabs("starters");
+      return toast("Save a template to start a campaign.",{kind:"info"});
+    }
+    const trigger = $("#camp-new");
+    if (trigger.disabled) return;
+    trigger.disabled = true;
+    const seq = mail.seq;
+    try {
+      const data = await get("/api/pools");
+      if (seq!==mail.seq || S.activePage!=="outreach" || $("#modal-root .modal")) return;
+      const pools = (data.items || []).filter(p=>p.owner_user_id===S.user.user_id && p.member_count>0);
+      if (!pools.length){
+        if (await confirmDialog({title:"Choose an audience",body:"Campaigns need a talent pool you own with at least one candidate.",confirm:"Open Talent Pools"})) showPage("pools");
+        return;
+      }
+      mailDialog("New campaign",`
+        <label>Campaign name<input class="input" name="name" required maxlength="150" placeholder="Austin ICU outreach"></label>
+        <label>Talent pool<select class="input" name="pool_id">${pools.map(p=>`<option value="${esc(p.pool_id)}">${esc(p.name)} (${p.member_count})</option>`).join("")}</select></label>
+        <label>Template<select class="input" name="template_id">${S.templates.map(t=>`<option value="${esc(t.template_id)}" ${t===template?"selected":""}>${esc(t.name)}</option>`).join("")}</select></label>
+        <div class="mail-paper"></div><p>Only released contacts with an email address who haven’t opted out are eligible. You’ll review the campaign before sending.</p>`,
+        "Create draft", async data=>{
+          const r = await post("/api/outreach/campaigns",data);
+          await loadOutreach("campaigns");
+          if (S.activePage==="outreach" && $("#mail-form")===form) openCampaign(r.campaign_id);
+        });
+      const form = $("#mail-form"), controls = form.elements;
+      let suggested = "";
+      form.onchange = ()=>{
+        const t = S.templates[controls.template_id.selectedIndex];
+        const next = (pools[controls.pool_id.selectedIndex].name+" — "+t.name).slice(0,150);
+        if (!controls.namedItem("name").value || controls.namedItem("name").value===suggested) controls.namedItem("name").value=next;
+        suggested = next;
+        $(".mail-paper",form).innerHTML = `<b>${esc(t.subject)}</b><p>${esc(t.body)}</p>`;
+      };
+      form.onchange();
+    } catch(err){toast(err.message,{title:"Could not load talent pools",kind:"err"});}
+    finally {if (seq===mail.seq) trigger.disabled=false;}
   }
   async function openCampaign(id){
+    const seq = ++mail.seq;
     try {
-      const d = await get(`/api/outreach/campaigns/${id}`);
-      const reasons = Object.entries(d.skip_reasons || {})
-        .map(([r,n]) => `${n} ${r}`).join(" · ") || "none";
-      await infoDialog(d.name, [
-        ["Subject", d.subject],
-        ["Recipients", `${d.total}`],
-        ["Sent", `${d.sent}`],
-        ["Opened", `${d.opened}`],
-        ["Replied", `${d.replied}`],
-        ["Skipped", reasons],
-      ]);
-    } catch(e) { toast(e.message || "That did not work.", {title:"Something went wrong", kind:"err"}); }
+      const d = await get("/api/outreach/campaigns/"+encodeURIComponent(id)+"?limit=1");
+      if (seq!==mail.seq || S.activePage!=="outreach" || $("#modal-root .modal")) return;
+      const queued = mailQueued(d);
+      const reasons = Object.entries(d.skip_reasons || {}).map(([reason,n])=>`<li>${esc(reason)} <b>${n}</b></li>`).join("");
+      const ready = queued && mail.enabled && !mail.sending.has(id);
+      mailDialog("Campaign details",`<div class="mail-summary"><h3>${esc(d.name)}</h3>${mailBadge(d)}</div>
+        <dl>${[["Recipients",d.total],["Queued",queued],["Sent",d.sent],["Opened",d.opened],["Replies",d.replied],["Skipped",d.skipped],["Failed",d.failed],["Open rate",mailRate(d)]]
+          .map(([label,v])=>`<div><dt>${label}</dt><dd>${esc(v.toLocaleString())}</dd></div>`).join("")}</dl>
+        ${reasons ? `<div><b>Skipped or failed</b><ul>${reasons}</ul></div>`:""}
+        <div class="mail-paper"><b>${esc(d.subject)}</b><p>${esc(d.body)}</p></div>
+        ${queued && !mail.enabled ? "<p>Preview only. Email delivery is disconnected.</p>":""}`,
+        ready?"Continue to send":"",()=>sendCampaign(d,queued));
+    } catch(err){toast(err.message,{title:"Could not load campaign",kind:"err"});}
+    finally {if (seq===mail.seq && $("#mail-panel")) $("#camp-new").disabled=false;}
+  }
+  async function sendCampaign(c,queued){
+    const id = c.campaign_id, n = Math.min(500,queued);
+    if (!mail.enabled || mail.sending.has(id)) return;
+    const ok = await confirmDialog({title:"Send campaign?",body:`Send “${c.name}” now to up to ${n} eligible recipients? ${queued>500?"Remaining emails stay queued for another batch. ":""}This cannot be undone.`,confirm:"Send now"});
+    if (!ok || mail.sending.has(id)) return;
+    mail.sending.add(id);
+    try{
+      const r = await post(`/api/outreach/campaigns/${encodeURIComponent(id)}/send`,{});
+      if (r.simulated) toast("No emails sent. Connect a provider to send this campaign.",{title:"Preview only",kind:"info"});
+      else toast(`${r.sent} sent, ${r.skipped} skipped, ${r.failed} failed.`,{title:"Campaign update",ms:7000});
+    } catch(err){toast(err.message,{title:"Check campaign status before retrying",kind:"err"});}
+    finally {
+      mail.sending.delete(id);
+      if (S.activePage==="outreach") loadOutreach("campaigns");
+    }
   }
 
   // --- Analytics -----------------------------------------------------------
