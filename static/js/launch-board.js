@@ -424,7 +424,7 @@
     }
     if (id === "employer") loadEmployer();
     if (id === "orgadmin") loadOrgAdmin();
-    if (id === "analytics") { loadAnalytics(); loadWebsiteLookupReport(); startLivePagePolling(id); }
+    if (id === "analytics") { enterAnalytics(); startLivePagePolling(id); }
     if (id === "calculator") loadPayCalculator();
     if (id === "outreach") loadOutreach();
     if (id === "credits") loadCredits();
@@ -2328,6 +2328,128 @@
 
   // Dedicated organization-admin page: org info, members & roles, usage/billing —
   // all scoped to the user's own organization and gated by their org role.
+  const orgView = {id:null, tab:"members", query:"", role:"", team:"", expanded:"", activity:""};
+  function workMetrics(items){
+    return `<div class="work-metrics">${items.map(([label,n,icon,detail]) =>
+      `<div><span class="work-icon"><i class="fas fa-${icon}" aria-hidden="true"></i></span>
+        <div><span>${esc(label)}</span><b>${n == null ? "—" : esc(n.toLocaleString())}</b>
+        ${detail ? `<small>${esc(detail)}</small>` : ""}</div></div>`).join("")}</div>`;
+  }
+  function workError(text){
+    return `<div class="work-error" role="alert"><i class="fas fa-circle-exclamation"></i>${esc(text)}
+      <button type="button" class="tp-btn" data-work-retry>Try again</button></div>`;
+  }
+  function labelWorkTables(parent){
+    // Use the same headers when a narrow screen stacks the table cells.
+    parent.querySelectorAll("table").forEach(table => {
+      const labels = [...table.querySelectorAll("thead th")].map(th => th.textContent.trim());
+      table.querySelectorAll("tbody tr").forEach(tr => {
+        [...tr.cells].forEach((cell,i) => { if (labels[i]) cell.dataset.column = labels[i]; });
+      });
+    });
+  }
+  function wireOrgView(emp,members){
+    const panel = $("#orgadmin-panel"), selected = S.selectedMedhuntCreditUsers;
+    const rows = $$("#org-rows .org-row");
+    const query = $("#org-search"), team = $("#org-team"), role = $("#org-role");
+    const selectAll = $("#org-member-select-all");
+    const detail = id => {
+      orgView.expanded = id;
+      rows.forEach(row => {
+        const on = row.dataset.person === id;
+        row.querySelector(".org-options").hidden = !on;
+        row.querySelector(".org-more").setAttribute("aria-expanded",String(on));
+      });
+    };
+    function syncSelection(){
+      const shown = rows.filter(row => !row.hidden);
+      const n = shown.filter(row => selected.has(row.dataset.person)).length;
+      if (selectAll){
+        selectAll.indeterminate = n > 0 && n < shown.length;
+        selectAll.checked = shown.length > 0 && n === shown.length;
+        selectAll.disabled = !shown.length;
+      }
+      $("#org-bulk").hidden = !selected.size;
+      $("#org-selected").textContent = selected.size + " selected";
+      panel.querySelectorAll("[data-org-member-select]").forEach(b => {b.checked = selected.has(b.dataset.orgMemberSelect);});
+    }
+    function filter(clearSelection){
+      if (clearSelection) selected.clear();
+      const q = clean(query.value).toLowerCase();
+      Object.assign(orgView,{query:query.value,team:team.value,role:role.value});
+      let count = 0;
+      rows.forEach((row,i) => {
+        const m = members[i], teams = m.teams || [];
+        const inTeam = !team.value || (team.value === "none" ? !teams.length : teams.some(t => t.team_id === team.value));
+        const inRole = !role.value || (m.is_owner ? "owner" : m.member_role) === role.value;
+        row.hidden = !inTeam || !inRole || ![m.name,m.email].some(v => clean(v).toLowerCase().includes(q));
+        if (!row.hidden) count++;
+        else selected.delete(m.user_id);
+      });
+      $("#org-total").textContent = count.toLocaleString() + (count === 1 ? " member" : " members");
+      $("#org-empty").hidden = count > 0;
+      syncSelection();
+    }
+    query.value = orgView.query;
+    role.value = orgView.role;
+    if ([...team.options].some(o => o.value === orgView.team)) team.value = orgView.team;
+    query.oninput = team.onchange = role.onchange = () => filter(true);
+    $("#org-clear").onclick = () => {query.value = role.value = team.value = ""; filter(true);};
+    $("#org-unselect").onclick = () => {selected.clear();syncSelection();};
+    if (selectAll) selectAll.onchange = () => {
+      selected.clear();
+      if (selectAll.checked) rows.filter(r=>!r.hidden).forEach(r=>selected.add(r.dataset.person));
+      syncSelection();
+    };
+    panel.querySelectorAll("[data-org-member-select]").forEach(b => b.onchange = () => {
+      if (b.checked) selected.add(b.dataset.orgMemberSelect); else selected.delete(b.dataset.orgMemberSelect);
+      syncSelection();
+    });
+    rows.forEach(row => row.querySelector(".org-more").onclick = () => {
+      detail(orgView.expanded === row.dataset.person ? "" : row.dataset.person);
+    });
+    detail(orgView.expanded);
+    filter(false);
+    const loaders = {replies:loadMedhuntReplies,ceipal:loadMedhuntCeipalDeliveries,devices:loadMedhuntDevices};
+    const reports = $$("#orgadmin-panel [data-org-report]");
+    function activity(key){
+      if (!reports.length) return;
+      const name = reports.some(b=>b.dataset.orgReport===key) ? key : reports[0].dataset.orgReport;
+      orgView.activity = name;
+      reports.forEach(b => {
+        const on = b.dataset.orgReport === name;
+        b.setAttribute("aria-pressed",String(on));
+        $("#oa-"+b.dataset.orgReport).hidden = !on;
+      });
+      const selector = "#org-medhunt-" + name, target = $(selector);
+      if (!target.dataset.requested){
+        target.dataset.requested = "1";
+        loaders[name](selector,emp.employer_id).then(()=>labelWorkTables(target));
+      }
+    }
+    reports.forEach(b=>b.onclick=()=>activity(b.dataset.orgReport));
+    const nav = $$("#orgadmin-panel [data-org-tab]");
+    function show(key){
+      orgView.tab = nav.some(b => b.dataset.orgTab === key) ? key : "members";
+      nav.forEach(b => {
+        const on = b.dataset.orgTab === orgView.tab;
+        b.setAttribute("aria-pressed",String(on));
+        $("#oa-"+b.dataset.orgTab).hidden = !on;
+      });
+      if (orgView.tab === "activity") activity(orgView.activity);
+    }
+    nav.forEach(b=>b.onclick=()=>show(b.dataset.orgTab));
+    panel.querySelectorAll("[data-team-view]").forEach(b=>b.onclick=()=>{
+      team.value = b.dataset.teamView;
+      role.value = query.value = "";
+      filter(true);
+      show("members");
+      query.focus();
+    });
+    panel.querySelectorAll("[data-work-retry]").forEach(b=>b.onclick=loadOrgAdmin);
+    labelWorkTables(panel);
+    show(orgView.tab);
+  }
   async function loadOrgAdmin(){
     const box = $("#orgadmin-panel");
     if (!box) return;
@@ -2346,11 +2468,14 @@
       try {
         const dash = await get(employerDashboardPath()
           + (S.employer && S.employer.employer_id ? "&" : "?") + "summary_only=true");
-        S.employer = dash.employer || S.employer;
+        if (request !== S.orgAdminReq) return;
+        S.employer = dash.employer || null;
         kpis = dash.kpis || {};
-      } catch(_){}
+      } catch(err){ if (!S.employer) throw err; }
+      if (request !== S.orgAdminReq) return;
       const emp = S.employer;
       if (!emp || !emp.employer_id){
+        $("#org-actions").replaceChildren();
         $("#orgadmin-sub").textContent = "";
         box.innerHTML = `<div class="match-empty"><i class="fas fa-building"></i><h3>No organization yet</h3>
           <p>Create one from Job Orders to manage members, roles and usage.</p>
@@ -2363,6 +2488,11 @@
           get(`/api/employers/${emp.employer_id}/members`),
           get(`/api/employers/${emp.employer_id}/teams`),
         ]);
+      if (request !== S.orgAdminReq) return;
+      if (orgView.id !== emp.employer_id){
+        Object.assign(orgView,{id:emp.employer_id,tab:"members",query:"",role:"",team:"",expanded:"",activity:""});
+        S.selectedMedhuntCreditUsers.clear();
+      }
       const orgTeams = teamData.items || [];
       S.orgTeams = orgTeams;
       S.managedTeamIds = new Set(teamData.managed_team_ids || []);
@@ -2396,19 +2526,10 @@
       const canSelectMembers = !!perms.manage_roles;
       const activeTeamOptions = orgTeams.filter(team => team.status === "active")
         .map(team => `<option value="${esc(team.team_id)}">${esc(team.name)}</option>`).join("");
-      $("#orgadmin-sub").textContent = emp.org_name;
-
-      const kpiCards = [["Members", (mem.items || []).length],
-                        ["Open jobs", kpis.jobs || 0],
-                        ["Applications", kpis.applications || 0]];
-      if (usage) kpiCards.push(["Team credits", usage.totals.credits],
-                               ["Contacts revealed", usage.totals.reveals],
-                               ["MedHunt enrichments", usage.totals.medhunt_enriched]);
-
       const roleCell = m => m.is_owner
         ? `<span class="badge accent">Owner</span>`
         : perms.manage_roles
-          ? `<select class="tm-role" data-member-role="${esc(m.user_id)}">${
+          ? `<select class="tm-role" aria-label="Organization role" data-member-role="${esc(m.user_id)}">${
               ["recruiter","manager","admin"].map(r =>
                 `<option value="${r}"${r === m.member_role ? " selected" : ""}>${ORG_ROLE_LABEL[r]}</option>`).join("")
             }</select>`
@@ -2418,62 +2539,153 @@
         const messagingStatus = m.messaging_status || sms.messaging_status || "disabled";
         const teamNames = (m.teams || []).map(t => `${t.team_name}${t.status === "paused" ? " (paused)" : ""}`).join(", ") || "Unassigned";
         const qsLimitCell = perms.settings
-          ? `<td><div class="row items-center wrap" style="gap:6px">
+          ? `<div><h4>Quick Sourcer limit</h4><div class="row items-center wrap" style="gap:6px">
               <input class="input" type="number" min="1" max="80" inputmode="numeric" style="width:92px;padding:7px"
                 value="${m.quick_sourcer_limit_override == null ? "" : Number(m.quick_sourcer_limit_override)}"
                 placeholder="${Number(mem.organization_quick_sourcer_limit || 10)}"
                 aria-label="Custom Quick Sourcer limit for ${esc(m.email || m.name || "member")}"
                 data-member-qs-limit-input="${esc(m.user_id)}">
               <button class="btn ghost small" data-member-qs-limit-save="${esc(m.user_id)}">Save</button>
-            </div><div class="cell-sub">Blank uses org default: ${Number(mem.organization_quick_sourcer_limit || 10)}</div></td>`
+            </div><div class="cell-sub">Blank uses org default: ${Number(mem.organization_quick_sourcer_limit || 10)}</div></div>`
           : "";
-        return `<tr>
-        ${canSelectMembers ? `<td><input type="checkbox" aria-label="Select ${esc(m.email || m.name || "team member")} for bulk actions" data-org-member-select="${esc(m.user_id)}"${S.selectedMedhuntCreditUsers.has(m.user_id) ? " checked" : ""}></td>` : ""}
-        <td><div class="cell-name">${esc(m.name || m.email || "Teammate")}</div><div class="cell-sub">${esc(m.email || "")}</div></td>
-        <td>${roleCell(m)}</td>
-        ${["owner","admin"].includes(myRole) ? `<td><select class="tm-role" data-member-extension="${esc(m.user_id)}" ${m.is_owner || (myRole === "admin" && m.member_role === "admin") ? "disabled" : ""} aria-label="Extension access for ${esc(m.email || m.name || "member")}"><option value="enabled"${m.medhunt_extension_enabled ? " selected" : ""}>Allowed</option><option value="disabled"${!m.medhunt_extension_enabled ? " selected" : ""}>Paused</option></select></td>` : ""}
-        <td><span class="badge">${esc(teamNames)}</span>
-          ${m.can_manage_member ? `<button class="btn ghost small" data-member-teams="${esc(m.user_id)}" data-member-email="${esc(m.email || m.name || "member")}"><i class="fas fa-people-group"></i>Manage</button>` : ""}</td>
+        const label = m.name || m.email || "Teammate";
+        const role = m.is_owner ? "owner" : m.member_role;
+        const initials = label.split("@")[0].split(/[ ._-]+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase();
+        const number = medhuntCreditByUser.get(m.user_id);
+        const balance = creditsResult ? Number(number || 0).toLocaleString() : "—";
+        const id = esc(m.user_id);
+        return `<div class="org-row" data-person="${id}">
+          <div class="org-line">
+            ${canSelectMembers ? `<input type="checkbox" aria-label="Select ${esc(label)}" data-org-member-select="${id}">` : ""}
+            <div class="org-person"><span class="org-initials">${esc(initials)}</span>
+              <div><strong>${esc(label)}</strong>${m.name ? `<small>${esc(m.email)}</small>` : ""}</div></div>
+            <span class="org-role ${esc(role)}">${esc(ORG_ROLE_LABEL[role] || m.role_label || role)}</span>
+            <span class="org-team-name">${esc(teamNames)}</span>
+            ${perms.medhunt_credits ? `<span class="org-balance"><i class="fas fa-coins" aria-hidden="true"></i>${balance}</span>` : ""}
+            <button class="org-more" type="button" aria-controls="org-detail-${id}" aria-label="Details for ${esc(label)}" aria-expanded="false"><i class="fas fa-chevron-down"></i></button>
+          </div>
+          <div class="org-options" id="org-detail-${id}" hidden>
+            <div><h4>Organization role</h4>${roleCell(m)}</div>
+                    ${["owner","admin"].includes(myRole) ? `<div><h4>Extension access</h4><select class="tm-role" data-member-extension="${esc(m.user_id)}" ${m.is_owner || (myRole === "admin" && m.member_role === "admin") ? "disabled" : ""} aria-label="Extension access for ${esc(m.email || m.name || "member")}"><option value="enabled"${m.medhunt_extension_enabled ? " selected" : ""}>Allowed</option><option value="disabled"${!m.medhunt_extension_enabled ? " selected" : ""}>Paused</option></select></div>` : ""}
+        <div><h4>Team membership</h4><span class="badge">${esc(teamNames)}</span>
+          ${m.can_manage_member ? `<button class="btn ghost small" data-member-teams="${esc(m.user_id)}" data-member-email="${esc(m.email || m.name || "member")}"><i class="fas fa-people-group"></i>Manage</button>` : ""}</div>
         ${qsLimitCell}
-        ${perms.settings ? `<td><select class="tm-role" data-member-ats="${esc(m.user_id)}">
+        ${perms.settings && atsResult ? `<div><h4>Candidate ATS</h4><select class="tm-role" aria-label="Candidate ATS" data-member-ats="${esc(m.user_id)}">
           ${["nexus","ceipal"].map(provider => {
             const connected = !!atsIntegrationByProvider.get(provider)?.connected;
             const selected = (m.ats_destination || "nexus") === provider;
             return `<option value="${provider}"${selected ? " selected" : ""}${!connected && !selected ? " disabled" : ""}>${provider === "ceipal" ? "CEIPAL" : "Nexus"}${connected ? "" : " (not connected)"}</option>`;
-          }).join("")}</select></td>` : ""}
-        ${perms.medhunt_credits ? `<td><b>${Number(medhuntCreditByUser.get(m.user_id) || 0).toLocaleString()}</b>
-          ${m.can_manage_member ? `<button class="btn ghost small" data-medhunt-credit-grant="${esc(m.user_id)}" data-medhunt-credit-email="${esc(m.email || "user")}"><i class="fas fa-plus"></i>Grant</button>` : ""}</td>` : ""}
-        ${perms.manage_members ? `<td><div>${esc(sms.sender_number || "Not configured")}</div>
+          }).join("")}</select></div>` : ""}
+        ${perms.medhunt_credits ? `<div><h4>Extension credits</h4><b>${balance}</b>
+          ${m.can_manage_member ? `<button class="btn ghost small" data-medhunt-credit-grant="${esc(m.user_id)}" data-medhunt-credit-email="${esc(m.email || "user")}"><i class="fas fa-plus"></i>Grant</button>` : ""}</div>` : ""}
+        ${perms.manage_members ? `<div><h4>Zoom messaging</h4><div>${esc(!smsResult ? "Status unavailable" : sms.sender_number || "Not configured")}</div>
           <span class="status-pill ${messagingStatus === "enabled" ? "ok" : messagingStatus === "paused" ? "warn" : "no"}">${esc(messagingStatus)}</span>
-          ${m.can_manage_member ? `<button class="btn ghost small" data-medhunt-sms-sender="${esc(m.user_id)}" data-medhunt-sms-email="${esc(m.email || "user")}"><i class="fas fa-phone"></i>Set sender</button>
-          ${sms.sender_number ? `<button class="btn ghost small" data-medhunt-messaging-status="${messagingStatus === "enabled" ? "paused" : "enabled"}" data-medhunt-messaging-user="${esc(m.user_id)}">${messagingStatus === "enabled" ? "Pause" : "Allow"}</button>` : ""}` : ""}</td>` : ""}
-        <td class="td-actions">${(m.can_manage_member && !m.is_owner)
-          ? `<button class="btn small" data-member-remove="${esc(m.user_id)}" title="Remove from organization"><i class="fas fa-user-minus"></i></button>` : ""}</td>
-      </tr>`}).join("");
+          ${smsResult && m.can_manage_member ? `<button class="btn ghost small" data-medhunt-sms-sender="${esc(m.user_id)}" data-medhunt-sms-email="${esc(m.email || "user")}"><i class="fas fa-phone"></i>Set sender</button>
+          ${sms.sender_number ? `<button class="btn ghost small" data-medhunt-messaging-status="${messagingStatus === "enabled" ? "paused" : "enabled"}" data-medhunt-messaging-user="${esc(m.user_id)}">${messagingStatus === "enabled" ? "Pause" : "Allow"}</button>` : ""}` : ""}</div>` : ""}
+        <div class="org-remove">${(m.can_manage_member && !m.is_owner)
+          ? `<button class="btn small danger" data-member-remove="${esc(m.user_id)}" title="Remove from organization"><i class="fas fa-user-minus"></i>Remove member</button>` : ""}</div>
+
+          </div>
+        </div>`;
+      }).join("");
       const inviteRows = invites.map(i => `<tr>
         <td><div class="cell-name">${esc(i.email)}</div><div class="cell-sub">Invitation pending</div></td>
         <td><span class="badge">${esc(ORG_ROLE_LABEL[i.role] || i.role)}</span></td>
         <td class="td-actions"><button class="btn small" data-invite-revoke="${esc(i.invite_id)}" title="Revoke"><i class="fas fa-xmark"></i></button></td>
       </tr>`).join("");
 
-      if (request !== S.orgAdminReq) return;
+      const members = mem.items || [];
+      const reports = [
+        perms.analytics && S.features.medhunt_backend && ["replies","SMS conversations"],
+        perms.analytics && ["ceipal","CEIPAL deliveries"],
+        perms.manage_roles && S.features.medhunt_backend && ["devices","Extension devices"]
+      ].filter(Boolean);
+      const tabs = [["members","Members","user-group"],["teams","Teams","people-group"],
+        perms.manage_members && ["invites","Invitations","envelope"],
+        perms.analytics && ["usage","Usage","chart-column"],
+        perms.settings && ["integrations","Integrations","plug"],
+        reports.length && ["activity","Activity","clock-rotate-left"]].filter(Boolean);
+      $("#orgadmin-sub").textContent = "Manage people, access and connected services.";
+      $("#org-actions").innerHTML = perms.manage_members ?
+        '<button class="tp-btn tp-primary" id="oa-invite"><i class="fas fa-user-plus"></i>Invite teammate</button>' : "";
       box.innerHTML = `
-        <div class="oa-head">
-          <div class="oa-org">
-            <span class="oa-label">Organization</span>
-            <h2>${esc(emp.org_name)} ${emp.is_verified ? `<span class="emp-verified"><i class="fas fa-circle-check"></i>Verified</span>` : ""}</h2>
-            <div class="oa-meta">${esc([emp.org_type, [emp.city, emp.state_code].filter(Boolean).join(", ")].filter(Boolean).join(" · ") || "—")}</div>
-          </div>
-          <div class="oa-roleplate">
-            <span class="oa-label">Your access</span>
-            <div><span class="badge accent">${esc(ORG_ROLE_LABEL[myRole] || myRole)}</span>
-              ${perms.settings ? `<button class="btn ghost small" id="oa-edit"><i class="fas fa-pen"></i>Edit organization</button>` : ""}</div>
-          </div>
+        <div class="org-profile work-card">
+          <span class="org-building"><i class="far fa-building"></i></span>
+          <div><h2>${esc(emp.org_name)}${emp.is_verified ? '<i class="fas fa-circle-check" title="Verified organization" aria-label="Verified organization"></i>' : ""}</h2>
+            <p>${esc([emp.org_type, [emp.city,emp.state_code].filter(Boolean).join(", ")].filter(Boolean).join(" · "))}</p></div>
+          <span class="org-role ${esc(myRole)}">${esc(ORG_ROLE_LABEL[myRole] || myRole)}</span>
+          ${perms.settings ? '<button class="tp-btn" id="oa-edit"><i class="fas fa-pen"></i>Edit organization</button>' : ""}
         </div>
-        <div class="emp-kpis" style="margin:16px 0 4px">${kpiCards.map(([l, n]) =>
-          `<div class="emp-kpi"><b>${Number(n || 0).toLocaleString()}</b><span>${esc(l)}</span></div>`).join("")}</div>
+        ${workMetrics([["Members",members.length,"user-group"],["Teams",orgTeams.length,"layer-group"],
+          ["Total jobs",kpis.jobs,"briefcase"],["Applications",kpis.applications,"file-lines"]])}
+        <nav class="work-tabs" aria-label="Organization sections">${tabs.map(([id,label,icon]) =>
+          `<button data-org-tab="${id}"><i class="fas fa-${icon}"></i>${label}${id==="invites" && invites.length ? `<b>${invites.length}</b>` : ""}</button>`).join("")}</nav>
+        <section id="oa-members" class="work-card org-list ${canSelectMembers?"selectable":""} ${perms.medhunt_credits?"balances":""}">
+          <div class="org-tools"><h2 id="org-total" aria-live="polite"></h2>
+            <label class="tp-search"><i class="fas fa-magnifying-glass"></i>
+              <input type="search" id="org-search" placeholder="Search name or email" aria-label="Search members"></label>
+            <select id="org-role" aria-label="Filter members by role"><option value="">All roles</option>
+              ${Object.entries(ORG_ROLE_LABEL).map(([v,l])=>`<option value="${v}">${l}</option>`).join("")}</select>
+            <select id="org-team" aria-label="Filter members by team"><option value="">All teams</option>
+              ${orgTeams.map(t=>`<option value="${esc(t.team_id)}">${esc(t.name)}</option>`).join("")}<option value="none">Unassigned</option></select>
+          </div>
+          ${perms.medhunt_credits && !creditsResult ? workError("Extension balances are unavailable.") : ""}
+          <div id="org-bulk" hidden>
+            <div class="org-bulk-title"><strong id="org-selected"></strong><button id="org-unselect">Clear selection</button></div>
+                      ${perms.manage_roles && activeTeamOptions ? `<div class="medhunt-credit-bulkbar">
+            <label for="org-team-bulk-target">Move selected to</label>
+            <select id="org-team-bulk-target">${activeTeamOptions}</select>
+            <label for="org-team-bulk-role">Team access</label>
+            <select id="org-team-bulk-role"><option value="member">Member</option><option value="manager">Team manager</option></select>
+            <button class="btn ghost small" id="org-team-bulk-move"><i class="fas fa-people-arrows"></i>Move to team</button>
+          </div>` : ""}
+          ${canBulkAdjustMedhuntCredits && creditsResult ? `<div class="medhunt-credit-bulkbar">
+            <label for="medhunt-credit-bulk-amount">Credits per person</label>
+            <input id="medhunt-credit-bulk-amount" type="number" min="1" max="10000" value="25" inputmode="numeric">
+            <input id="medhunt-credit-bulk-note" type="text" maxlength="300" placeholder="Reason (optional)" aria-label="Bulk adjustment reason">
+            <button class="btn ghost small" id="medhunt-credit-bulk-add"><i class="fas fa-plus"></i>Add</button>
+            <button class="btn ghost small" id="medhunt-credit-bulk-remove"><i class="fas fa-minus"></i>Remove</button>
+            <label for="medhunt-credit-bulk-set-amount">Set balance to</label>
+            <input id="medhunt-credit-bulk-set-amount" type="number" min="0" max="10000" value="0" inputmode="numeric">
+            <button class="btn ghost small" id="medhunt-credit-bulk-set"><i class="fas fa-equals"></i>Set balance</button>
+          </div>` : ""}
 
-        ${perms.settings ? `<div class="an-section" style="margin-top:22px">
+          </div>
+          <div class="org-line org-labels">
+            ${canSelectMembers ? '<input type="checkbox" id="org-member-select-all" aria-label="Select all visible members">' : ""}
+            <span>Member</span><span>Role</span><span>Team</span>${perms.medhunt_credits?"<span>Extension credits</span>":""}<span></span>
+          </div>
+          <div id="org-rows">${memberRows}</div>
+          <div id="org-empty" hidden>${poolEmpty("magnifying-glass","No matching members","Try a different name, role or team.","org-clear","Clear filters")}</div>
+        </section>
+        <section id="oa-teams" class="work-card work-pad" hidden>
+          <div class="team-head"><h2>Teams</h2>${teamData.can_create ? '<button class="tp-btn" id="oa-team-create"><i class="fas fa-plus"></i>Create team</button>' : ""}</div>
+          <p class="team-note">Managers can manage members and messaging within their assigned teams.</p>
+          <div class="org-team-cards">${orgTeams.map(t=>`<button data-team-view="${esc(t.team_id)}">
+            <span class="work-icon"><i class="fas fa-people-group"></i></span><strong>${esc(t.name)}</strong>
+            <small>${t.member_count} member${t.member_count===1?"":"s"} · ${esc(t.status)}</small><span>View members <i class="fas fa-arrow-right"></i></span></button>`).join("") ||
+            poolEmpty("people-group","No teams yet","Teams group members for access and reporting.")}</div>
+        </section>
+        ${perms.manage_members ? `<section id="oa-invites" class="work-card work-pad" hidden><h2>Pending invitations</h2>
+          ${!inviteResult ? workError("Invitations are unavailable.") : inviteRows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Role</th><th>Revoke</th></tr></thead>
+          <tbody>${inviteRows}</tbody></table></div>` : emptyState("No pending invitations","New invitations will appear here.","fa-envelope")}</section>` : ""}
+        ${perms.analytics ? `<section id="oa-usage" hidden>
+          ${usage ? workMetrics([["Team credits left",usage.totals.credits,"coins"],["Contacts revealed",usage.totals.reveals,"address-card"],
+            ["Extension enrichments",usage.totals.medhunt_enriched,"puzzle-piece"]]) : workError("Usage figures are unavailable.")}
+                  ${usage ? `<div class="work-card work-pad"><h2>Member usage</h2>
+          <div class="table-wrap"><table class="table">
+            <thead><tr><th>Member</th><th>Role</th><th>Credits left</th><th>Contacts revealed</th><th>MedHunt enriched</th></tr></thead>
+            <tbody>${usage.members.map(m => `<tr>
+              <td><div class="cell-name">${esc(m.name || m.email || "—")}</div><div class="cell-sub">${esc(m.email || "")}</div></td>
+              <td><span class="badge">${esc(m.role_label || ORG_ROLE_LABEL[m.role] || m.role)}</span></td>
+              <td><b>${Number(m.credits).toLocaleString()}</b></td>
+              <td>${Number(m.reveals).toLocaleString()}</td>
+              <td>${Number(m.medhunt_enriched || 0).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>
+          <p class="team-note">${Number(usage.totals.credits).toLocaleString()} credits across the team · ${Number(usage.totals.reveals).toLocaleString()} contacts revealed. Need more credits? Contact your MedHunt administrator.</p></div>` : ""}
+
+        </section>` : ""}
+        ${perms.settings ? `<section id="oa-integrations" hidden>
+                  ${!zoomResult ? workError("Zoom status is unavailable.") : perms.settings ? `<div class="work-card work-pad">
           <div class="team-head"><h2>Zoom Phone integration</h2><div>
             ${zoomIntegration?.connected
               ? `<button class="btn ghost small" id="oa-zoom-sync"><i class="fas fa-rotate"></i>Sync users</button>
@@ -2481,21 +2693,21 @@
               : `<button class="btn primary small" id="oa-zoom-connect"><i class="fas fa-link"></i>Connect Zoom</button>`}
           </div></div>
           <p class="team-note">${zoomIntegration?.connected
-            ? `Connected${zoomIntegration.zoom_account_id ? ` · account ${esc(zoomIntegration.zoom_account_id)}` : ""}. Sync matches Zoom Phone users to Halo members by email. New senders require approval below.`
+            ? `Connected${zoomIntegration.zoom_account_id ? ` · account ${esc(zoomIntegration.zoom_account_id)}` : ""}. Sync matches Zoom Phone users to organization members by email. New senders require approval in Members.`
             : zoomIntegration?.configured === false
-              ? "Zoom OAuth credentials must be configured on the Halo backend before an organization can connect."
+              ? "Zoom OAuth credentials must be configured in MedHunt before an organization can connect."
               : "Connect once as a Zoom account administrator, then sync member phone numbers automatically."}</p>
           ${zoomIntegration?.last_error ? `<div class="notice warn">${esc(zoomIntegration.last_error)}</div>` : ""}
         </div>` : ""}
 
-        ${perms.settings ? `<div class="an-section" style="margin-top:22px">
+        ${!atsResult ? workError("ATS status is unavailable.") : perms.settings ? `<div class="work-card work-pad">
           <div class="team-head"><div><h2>ATS integrations</h2>
             <p class="team-note">Connect the ATS accounts used by this organization. Credentials are encrypted and used only by the backend.</p></div></div>
           <div class="admin-chips">${["nexus", "ceipal"].map(provider => {
             const integration = atsIntegrationByProvider.get(provider) || {provider, connected:false, status:"not_connected", settings:{}};
             const label = provider === "ceipal" ? "CEIPAL" : "Nexus";
             return `<div class="integration-card">
-              <div><b>${label}</b> <span class="status-pill ${integration.connected ? "ok" : integration.status === "error" ? "warn" : "no"}">${esc(integration.status || "not_connected")}</span></div>
+              <div><b>${label}</b> <span class="status-pill ${integration.connected ? "ok" : integration.status === "error" ? "warn" : "no"}">${esc((integration.status || "not connected").replaceAll("_"," "))}</span></div>
               <div class="cell-sub">${integration.connected
                 ? esc(integration.settings?.email || integration.settings?.org_code || integration.settings?.base_url || "Connected")
                 : `Connect ${label} for candidate delivery.`}</div>
@@ -2509,61 +2721,15 @@
           }).join("")}</div>
         </div>` : ""}
 
-        <div class="an-section" style="margin-top:22px">
-          <div class="team-head"><h2>Teams</h2>${teamData.can_create
-            ? `<button class="btn ghost small" id="oa-team-create"><i class="fas fa-plus"></i>Create team</button>` : ""}</div>
-          <p class="team-note">Managers can manage members and messaging only inside their assigned teams.</p>
-          <div class="admin-chips">${orgTeams.length ? orgTeams.map(t => `<span class="badge">${esc(t.name)} · ${Number(t.member_count || 0)} members</span>`).join("") : "No teams configured"}</div>
-        </div>
 
-        <div class="an-section" style="margin-top:22px">
-          <div class="team-head"><h2>Members &amp; roles</h2>${perms.manage_members
-            ? `<button class="btn ghost small" id="oa-invite"><i class="fas fa-user-plus"></i>Invite teammate</button>` : ""}</div>
-          <p class="team-note">${perms.manage_roles
-            ? "Admins manage roles and billing; admins and managers can grant extension enrichment credits to team members."
-            : perms.medhunt_credits
-              ? "Managers can grant extension enrichment credits to team members when their balance runs low."
-              : "The people in your organization. Talent pools, submissions and jobs are shared across the team."}</p>
-          ${perms.settings ? `<p class="team-note">Quick Sourcer limits cap queued or processing lookups per member. Set each member below, or edit the organization to change the default. Limits are lifted after 4 p.m. Pacific and all day on weekends.</p>` : ""}
-          ${perms.manage_roles && activeTeamOptions ? `<div class="medhunt-credit-bulkbar">
-            <label><input type="checkbox" id="org-member-select-all"> Select all members</label>
-            <label for="org-team-bulk-target">Move selected to</label>
-            <select id="org-team-bulk-target">${activeTeamOptions}</select>
-            <label for="org-team-bulk-role">Team access</label>
-            <select id="org-team-bulk-role"><option value="member">Member</option><option value="manager">Team manager</option></select>
-            <button class="btn ghost small" id="org-team-bulk-move"><i class="fas fa-people-arrows"></i>Move to team</button>
-          </div>` : ""}
-          ${canBulkAdjustMedhuntCredits ? `<div class="medhunt-credit-bulkbar">
-            <label for="medhunt-credit-bulk-amount">Credits per person</label>
-            <input id="medhunt-credit-bulk-amount" type="number" min="1" max="10000" value="25" inputmode="numeric">
-            <input id="medhunt-credit-bulk-note" type="text" maxlength="300" placeholder="Reason (optional)" aria-label="Bulk adjustment reason">
-            <button class="btn ghost small" id="medhunt-credit-bulk-add"><i class="fas fa-plus"></i>Add</button>
-            <button class="btn ghost small" id="medhunt-credit-bulk-remove"><i class="fas fa-minus"></i>Remove</button>
-            <label for="medhunt-credit-bulk-set-amount">Set balance to</label>
-            <input id="medhunt-credit-bulk-set-amount" type="number" min="0" max="10000" value="0" inputmode="numeric">
-            <button class="btn ghost small" id="medhunt-credit-bulk-set"><i class="fas fa-equals"></i>Set balance</button>
-          </div>` : ""}
-          <div class="table-wrap"><table class="table">
-            <thead><tr>${canSelectMembers ? "<th><span class='sr-only'>Select</span></th>" : ""}<th>Member</th><th>Role</th>${["owner","admin"].includes(myRole) ? "<th>Extension access</th>" : ""}<th>Team</th>${perms.settings ? "<th>Quick Sourcer limit</th><th>Candidate ATS</th>" : ""}${perms.medhunt_credits ? "<th>Extension enrichment credits</th>" : ""}${perms.manage_members ? "<th>Zoom messaging</th>" : ""}<th class="th-actions"></th></tr></thead>
-            <tbody>${memberRows}</tbody></table></div>
-          ${invites.length ? `<div class="team-head" style="margin-top:20px"><h2>Pending invitations</h2></div>
-            <div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Role</th><th class="th-actions"></th></tr></thead>
-            <tbody>${inviteRows}</tbody></table></div>` : ""}
-        </div>
+        </section>` : ""}
+        ${reports.length ? `<section id="oa-activity" class="work-card work-pad" hidden>
+          <div class="tp-switch">${reports.map(([key,label])=>`<button data-org-report="${key}">${label}</button>`).join("")}</div>
+                  ${perms.analytics && S.features.medhunt_backend ? `<div class="org-report" id="oa-replies" hidden><h2>SMS conversations</h2><p class="team-note">Review who contacted each candidate, see replies and recruiter follow-up, and reassign unanswered replies.</p><div id="org-medhunt-replies"></div></div>` : ""}
+        ${perms.analytics ? `<div class="org-report" id="oa-ceipal" hidden><h2>CEIPAL delivery activity</h2><p class="team-note">See which enriched candidates were added to CEIPAL, already existed there, or failed to upload.</p><div id="org-medhunt-ceipal"></div></div>` : ""}
+        ${perms.manage_roles && S.features.medhunt_backend ? `<div class="org-report" id="oa-devices" hidden><h2>Extension devices</h2><p class="team-note">See who uses multiple devices and approve requests after a revoked installation signs in again.</p><div id="org-medhunt-devices"></div></div>` : ""}
 
-        ${usage ? `<div class="an-section" style="margin-top:22px"><h2>Usage &amp; billing</h2>
-          <div class="table-wrap"><table class="table">
-            <thead><tr><th>Member</th><th>Role</th><th>Credits left</th><th>Contacts revealed</th><th>MedHunt enriched</th></tr></thead>
-            <tbody>${usage.members.map(m => `<tr>
-              <td><div class="cell-name">${esc(m.name || m.email || "—")}</div><div class="cell-sub">${esc(m.email || "")}</div></td>
-              <td><span class="badge">${esc(m.role_label || ORG_ROLE_LABEL[m.role] || m.role)}</span></td>
-              <td><b>${Number(m.credits).toLocaleString()}</b></td>
-              <td>${Number(m.reveals).toLocaleString()}</td>
-              <td>${Number(m.medhunt_enriched || 0).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>
-          <p class="team-note">${Number(usage.totals.credits).toLocaleString()} credits across the team · ${Number(usage.totals.reveals).toLocaleString()} contacts revealed. Need more credits? Contact your MedHunt administrator.</p></div>` : ""}
-        ${perms.analytics && S.features.medhunt_backend ? `<div class="an-section" style="margin-top:22px"><h2>SMS conversations</h2><p class="team-note">Review who contacted each candidate, see replies and recruiter follow-up, and reassign unanswered replies.</p><div id="org-medhunt-replies"></div></div>` : ""}
-        ${perms.analytics ? `<div class="an-section" style="margin-top:22px"><h2>CEIPAL delivery activity</h2><p class="team-note">See which enriched candidates were added to CEIPAL, already existed there, or failed to upload.</p><div id="org-medhunt-ceipal"></div></div>` : ""}
-        ${perms.manage_roles && S.features.medhunt_backend ? `<div class="an-section" style="margin-top:22px"><h2>Extension devices</h2><p class="team-note">See who uses multiple devices and approve requests after a revoked installation signs in again.</p><div id="org-medhunt-devices"></div></div>` : ""}
+        </section>` : ""}
       `;
       box.dataset.loaded = "true";
       const ed = $("#oa-edit"); if (ed) ed.onclick = () => editOrg(emp);
@@ -2589,18 +2755,6 @@
         (mem.items || []).find(m => m.user_id === b.dataset.memberTeams)?.teams || []));
       $$("#orgadmin-panel [data-medhunt-credit-grant]").forEach(b => b.onclick = () => grantMedhuntExtensionCredits(
         b.dataset.medhuntCreditGrant, b.dataset.medhuntCreditEmail, emp.employer_id));
-      const selectAllMembers = $("#org-member-select-all");
-      if (selectAllMembers) selectAllMembers.onchange = () => {
-        S.selectedMedhuntCreditUsers = new Set(selectAllMembers.checked
-          ? (mem.items || []).map(m => m.user_id)
-          : []);
-        $$("#orgadmin-panel [data-org-member-select]").forEach(box => { box.checked = selectAllMembers.checked; });
-      };
-      $$("#orgadmin-panel [data-org-member-select]").forEach(box => box.onchange = () => {
-        if (box.checked) S.selectedMedhuntCreditUsers.add(box.dataset.orgMemberSelect);
-        else S.selectedMedhuntCreditUsers.delete(box.dataset.orgMemberSelect);
-        if (selectAllMembers) selectAllMembers.checked = S.selectedMedhuntCreditUsers.size === (mem.items || []).length;
-      });
       const bulkMoveTeam = $("#org-team-bulk-move");
       if (bulkMoveTeam) bulkMoveTeam.onclick = () => bulkMoveOrganizationMembers(emp.employer_id);
       const bulkAdd = $("#medhunt-credit-bulk-add");
@@ -2614,17 +2768,18 @@
         medhuntSmsSenderByUser.get(b.dataset.medhuntSmsSender) || {}));
       $$("#orgadmin-panel [data-medhunt-messaging-status]").forEach(b => b.onclick = () => setMedhuntMessagingStatus(
         b.dataset.medhuntMessagingUser, b.dataset.medhuntMessagingStatus, emp.employer_id));
-      if (perms.analytics && S.features.medhunt_backend) loadMedhuntReplies("#org-medhunt-replies", emp.employer_id);
-      if (perms.analytics) loadMedhuntCeipalDeliveries("#org-medhunt-ceipal", emp.employer_id);
-      if (perms.manage_roles && S.features.medhunt_backend) loadMedhuntDevices("#org-medhunt-devices", emp.employer_id);
+      wireOrgView(emp,members);
     } catch(e) {
-      if (request === S.orgAdminReq && !box.dataset.loaded) {
-        box.innerHTML = errorState("Could not load your organization.", e.message || "");
+      if (request === S.orgAdminReq) {
+        $("#org-actions").replaceChildren();
+        box.innerHTML = workError("Couldn’t load the organization.");
+        box.querySelector("[data-work-retry]").onclick = loadOrgAdmin;
       }
     } finally {
       if (request === S.orgAdminReq) box.removeAttribute("aria-busy");
     }
   }
+
 
   async function configureMedhuntSmsSender(userId, email, employerId, current={}){
     const v = await formDialog({
@@ -5215,8 +5370,7 @@
       if (page === "analytics") {
         const panel = $("#analytics-panel");
         if (!panel || panel.getAttribute("aria-busy") === "true" || panel.contains(document.activeElement)) return;
-        loadAnalytics();
-        loadWebsiteLookupReport();
+        loadAnalytics(reportTab,true);
       } else {
         loadNotifications(true);
         refreshNotificationBadge();
@@ -6060,7 +6214,6 @@
   // Blue ordinal ramp for ordered funnel stages (steps 250→700; light end ≥2:1).
   const VIZ_FUNNEL = ["#86b6ef", "#5598e7", "#3987e5", "#256abf", "#184f95", "#0d366b"];
   const POOL_STAGE_ORDER = ["sourced", "contacted", "screening", "submitted", "hired", "rejected"];
-  const STAGE_COLORS = Object.fromEntries(POOL_STAGE_ORDER.map((s, i) => [s, VIZ_CAT[i % VIZ_CAT.length]]));
 
   // --- SVG chart primitives (self-contained, no library) -------------------
   function svgDonut(segs, opt = {}){
@@ -6099,7 +6252,7 @@
       const pct = 100 * it.value / max;
       return `<div class="viz-brow" title="${esc(it.label)}: ${it.value.toLocaleString()}">
         <span class="viz-blbl" title="${esc(it.label)}">${esc(it.label)}</span>
-        <span class="viz-btrack"><i class="viz-bfill" style="width:${it.value ? Math.max(3, pct) : 0}%;background:${color}"></i></span>
+        <span class="viz-btrack"><i class="viz-bfill" style="width:${it.value ? pct : 0}%;background:${color}"></i></span>
         <span class="viz-bval">${fmt(it.value)}</span></div>`;
     }).join("")}</div>`;
   }
@@ -6128,15 +6281,14 @@
 
   const extensionAnalyticsFilters = {days:30, date_from:"", date_to:"", team_id:"", member_id:"", platform:"", provider:"", outcome:"", page:1, orgId:null};
   const websiteLookupFilters = {days:30, date_from:"", date_to:"", member_id:"", outcome:"", page:1, orgId:null};
-  let _websiteLookupReq = 0;
   function renderWebsiteLookupReport(data){
     const f = websiteLookupFilters, s = data.summary || {};
     const option = (value, label, selected) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`;
     const daily = data.daily || [], members = data.members || [], activity = data.activity || [];
     const pages = Math.max(1, Math.ceil((data.activity_total || 0) / (data.activity_page_size || 50)));
-    return `<div class="an-section"><h2>Website Find Contact report</h2>
-      <p class="team-note">${esc(data.organization?.org_name || "Your organization")} · Website searches by your team. This report includes lookups linked to this organization after this update. Dates below use UTC.</p>
-      <div class="extension-filters">
+    return `<div class="an-section"><h2>Website contact lookups</h2>
+      <p class="team-note">${esc(data.organization?.org_name || "Your organization")} · Organization lookups by UTC date. Event times are local.</p>
+      <button class="report-link" data-reset-report>Clear filters</button><div class="extension-filters">
         <label>Period<select class="input" data-website-filter="days">${[7,30,90,365].map(n => option(n, `Last ${n} days`, f.days)).join("")}</select></label>
         <label>From (UTC)<input class="input" type="date" data-website-filter="date_from" value="${esc(f.date_from)}"></label>
         <label>To (UTC)<input class="input" type="date" data-website-filter="date_to" value="${esc(f.date_to)}"></label>
@@ -6149,55 +6301,14 @@
         ${stat(s.not_found || 0, "Not found")}${stat(s.failed || 0, "Failed")}
         ${stat(s.waiting || 0, "Waiting or running")}${stat(s.credits_charged || 0, "Credits charged")}
       </div>
-      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${daily.length} active days</span></div>
+      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${daily.length} active ${daily.length===1?"day":"days"}</span></div>
       ${daily.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>Lookups</th><th>Found</th><th>Not found</th><th>Failed</th></tr></thead><tbody>${daily.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.lookups)}</td><td>${Number(d.found)}</td><td>${Number(d.not_found)}</td><td>${Number(d.failed)}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No website lookups in this period", "Try a longer period or different filters.", "fa-calendar-days")}
       <div class="team-head extension-detail-head"><h3>Team member activity</h3></div>
       ${members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Lookups</th><th>Found</th><th>Not found</th><th>Failed</th></tr></thead><tbody>${members.map(m => `<tr><td>${esc(m.email || "Former member")}</td><td>${Number(m.lookups)}</td><td>${Number(m.found)}</td><td>${Number(m.not_found)}</td><td>${Number(m.failed)}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No team activity", "Website searches will appear here.", "fa-users")}
       <div class="team-head extension-detail-head"><h3>Lookup history</h3><span class="team-note">${Number(data.activity_total || 0).toLocaleString()} requests</span></div>
-      ${activity.length ? `<p class="extension-scroll-hint">Scroll sideways to see every detail.</p><div class="table-wrap extension-event-table" tabindex="0" aria-label="Website lookup history"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Result</th><th>Source</th><th>Details</th><th>Credits</th><th>Requested</th></tr></thead><tbody>${activity.map(a => `<tr><td>${esc(a.member_email)}</td><td><div class="cell-name">${esc(a.candidate_name)}</div><div class="cell-sub">${esc(a.directory || "MedHunt profiles")} · ${esc(a.npi || a.profile_id || "—")}</div></td><td><span class="badge${a.outcome === "found" ? " accent" : ""}">${esc((a.outcome || "unknown").replaceAll("_", " "))}</span></td><td>${esc(a.source || "—")}</td><td>${esc(a.detail || "—")}</td><td>${Number(a.credits_charged || 0)}</td><td>${a.created_at ? esc(new Date(a.created_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No lookup history matches", "Try another date or team member.", "fa-list")}
+      ${activity.length ? `<div class="table-wrap extension-event-table" tabindex="0" aria-label="Website lookup history"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Result</th><th>Source</th><th>Details</th><th>Credits</th><th>Requested</th></tr></thead><tbody>${activity.map(a => `<tr><td>${esc(a.member_email)}</td><td><div class="cell-name">${esc(a.candidate_name)}</div><div class="cell-sub">${esc(a.directory || "MedHunt profiles")} · ${esc(a.npi || a.profile_id || "—")}</div></td><td><span class="badge${a.outcome === "found" ? " accent" : ""}">${esc((a.outcome || "unknown").replaceAll("_", " "))}</span></td><td>${esc(a.source || "—")}</td><td>${esc(a.detail || "—")}</td><td>${Number(a.credits_charged || 0)}</td><td>${a.created_at ? esc(new Date(a.created_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No lookup history matches", "Try another date or team member.", "fa-list")}
       ${pages > 1 ? `<div class="extension-pages"><button class="btn small" data-website-page="${data.activity_page - 1}"${data.activity_page <= 1 ? " disabled" : ""}>Previous</button><span>Page ${data.activity_page} of ${pages}</span><button class="btn small" data-website-page="${data.activity_page + 1}"${data.activity_page >= pages ? " disabled" : ""}>Next</button></div>` : ""}
     </div>`;
-  }
-  async function loadWebsiteLookupReport(){
-    const target = $("#website-lookups-report");
-    if (!target) return;
-    const request = ++_websiteLookupReq;
-    if (!target.innerHTML) target.innerHTML = loading("Loading website contact lookups...");
-    try {
-      let orgId = S.employer && S.employer.employer_id;
-      if (!orgId){
-        const dash = await get("/api/employers/me/dashboard?summary_only=true");
-        if (!orgId && dash.employer) S.employer = dash.employer;
-        orgId = dash.employer && dash.employer.employer_id;
-      }
-      if (request !== _websiteLookupReq) return;
-      if (!orgId){ target.innerHTML = ""; return; }
-      if (websiteLookupFilters.orgId !== orgId){
-        Object.assign(websiteLookupFilters, {orgId, member_id:"", outcome:"", page:1});
-      }
-      const f = websiteLookupFilters;
-      const params = new URLSearchParams({employer_id:orgId, days:String(f.days), page:String(f.page)});
-      for (const key of ["member_id","outcome","date_from","date_to"]) if (f[key]) params.set(key, f[key]);
-      const report = await get(`/api/analytics/website-contact-lookups?${params}`);
-      if (request !== _websiteLookupReq || !$("#page-analytics").classList.contains("active")) return;
-      target.innerHTML = renderWebsiteLookupReport(report);
-      target.onchange = event => {
-        const field = event.target.dataset.websiteFilter;
-        if (!field) return;
-        f[field] = field === "days" ? Number(event.target.value) : event.target.value;
-        f.page = 1;
-        loadWebsiteLookupReport();
-      };
-      target.onclick = event => {
-        const btn = event.target.closest("[data-website-page]");
-        if (!btn || btn.disabled) return;
-        f.page = Number(btn.dataset.websitePage);
-        loadWebsiteLookupReport();
-      };
-    } catch(e){
-      if (request !== _websiteLookupReq) return;
-      target.innerHTML = e.status === 403 ? "" : errorState("Could not load website lookup report", e.message || "");
-    }
   }
   function renderExtensionAnalytics(ext){
     const ex = ext.summary || {}, members = ext.members || [], days = ext.daily || [];
@@ -6212,10 +6323,10 @@
       ? `<div class="table-wrap"><table class="table"><thead><tr><th>Platform</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Success rate</th></tr></thead><tbody>${sources.map(s => `<tr><td>${esc(s.source)}</td><td>${Number(s.checks).toLocaleString()}</td><td>${Number(s.enriched).toLocaleString()}</td><td>${Number(s.not_found || 0).toLocaleString()}</td><td>${Number(s.failed || 0).toLocaleString()}</td><td>${s.checks ? Math.round(100 * s.enriched / s.checks) : 0}%</td></tr>`).join("")}</tbody></table></div>`
       : emptyState("No source activity", "Sources appear after an extension check.", "fa-puzzle-piece");
     const pageCount = Math.max(1, Math.ceil((ext.activity_total || 0) / (ext.activity_page_size || 50)));
-    return `<div class="an-section"><h2>MedHunt extension analytics</h2>
-      <p class="team-note">${ext.team ? `Team usage: ${esc(ext.team.name)}` : ext.scope === "organization" ? "Organization-wide usage" : ext.scope === "team" ? "Your team usage" : "Your usage"}. Daily totals use UTC dates; event times use your local time.</p>
+    return `<div class="an-section"><h2>Extension activity</h2>
+      <p class="team-note">${ext.team ? `Team usage: ${esc(ext.team.name)}` : ext.scope === "organization" ? "Organization-wide usage" : ext.scope === "team" ? "Your team usage" : "Your usage"}. Daily totals use UTC. Event times are local.</p>
       ${ext.error ? `<p class="team-note" role="alert">${esc(ext.error)}</p>` : ""}
-      <div class="extension-filters">
+      <button class="report-link" data-reset-report>Clear filters</button><div class="extension-filters">
         <label>Period<select class="input" data-extension-filter="days">${[7,30,90,365].map(n => option(n, `Last ${n} days`, current.days)).join("")}</select></label>
         <label>From (UTC)<input class="input" type="date" data-extension-filter="date_from" value="${esc(current.date_from)}"></label>
         <label>To (UTC)<input class="input" type="date" data-extension-filter="date_to" value="${esc(current.date_to)}"></label>
@@ -6233,11 +6344,11 @@
         ${stat(ex.not_found || 0, "Not found", "no usable contact found")}
         ${stat(ex.failed || 0, "Failed", "errors or unclear results")}
         ${stat(ex.candidates_enriched || 0, "Unique candidates found", "successful lookups", true)}
-        ${stat(ex.sms_sent || 0, "SMS sent", "period and member")}
-        ${stat(ex.sms_replies || 0, "SMS replies", "period and member")}
-        ${stat(ex.sms_assignments || 0, "Reply assignments", "period and member")}
+        ${stat(ex.sms_sent || 0, "SMS sent", "by date and member")}
+        ${stat(ex.sms_replies || 0, "SMS replies", "by date and member")}
+        ${stat(ex.sms_assignments || 0, "Reply assignments", "by date and member")}
       </div>
-      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active days · Total = Success + Not found + Failed</span></div>
+      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active ${days.length===1?"day":"days"} · Total = Success + Not found + Failed</span></div>
       ${days.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>People</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th></tr></thead><tbody>${days.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.users).toLocaleString()}</td><td>${Number(d.checks).toLocaleString()}</td><td>${Number(d.enrichments).toLocaleString()}</td><td>${Number(d.not_found || 0).toLocaleString()}</td><td>${Number(d.failed || 0).toLocaleString()}</td><td>${Number(d.candidates_enriched).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>`
         : emptyState("No extension activity in this period", "Try a longer period or different filters.", "fa-calendar-days")}
       <div class="viz-grid extension-detail-grid">
@@ -6245,13 +6356,13 @@
         ${vizCard("User activity", members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th><th>Last used</th></tr></thead><tbody>${members.map(m => `<tr><td><div class="cell-name">${esc(m.name || m.email || "Team member")}</div><div class="cell-sub">${esc(m.email || "")}</div></td><td>${Number(m.checks).toLocaleString()}</td><td>${Number(m.enriched).toLocaleString()}</td><td>${Number(m.not_found || 0).toLocaleString()}</td><td>${Number(m.failed || 0).toLocaleString()}</td><td>${Number(m.candidates_enriched).toLocaleString()}</td><td>${m.last_used_at ? esc(shortTime(m.last_used_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No extension use yet", "User activity will appear here.", "fa-users"), "who used MedHunt and when")}
       </div>
       <div class="team-head extension-detail-head"><h3>Extension event log</h3><span class="team-note">${Number(ext.activity_total || 0).toLocaleString()} events</span></div>
-      ${activity.length ? `<p class="extension-scroll-hint">Scroll sideways to see the full event details.</p><div class="table-wrap extension-event-table" tabindex="0" aria-label="Extension event log; scroll sideways for more columns"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Platform</th><th>Provider</th><th>Outcome</th><th>API response</th><th>Run ID</th><th>Event ID</th><th>Date &amp; time</th></tr></thead><tbody>${activity.map(a => `<tr><td><div class="cell-name">${esc(a.user_name || "Team member")}</div><div class="cell-sub">${esc(a.user_email || "")}</div></td><td>${a.candidate_name ? `<div class="cell-name">${esc(a.candidate_name)}</div>` : ""}<div class="cell-sub">${esc(a.candidate_id || "—")}</div></td><td>${esc(a.platform || a.source || "Unknown")}</td><td>${esc(a.provider || "—")}</td><td><span class="badge${a.enriched ? " accent" : ""}">${esc(a.status || (a.enriched ? "Enriched" : "Attempted"))}</span></td><td>${a.provider === "quick_sourcer" ? `<button class="btn small" data-extension-response="${esc(a.event_id)}">View response</button>` : "—"}</td><td><span class="event-ref" title="${esc(a.run_id || "—")}">${esc(a.run_id || "—")}</span></td><td><span class="event-ref" title="${esc(a.event_id || "—")}">${esc(a.event_id || "—")}</span></td><td>${a.used_at ? esc(new Date(a.used_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>`
+      ${activity.length ? `<div class="table-wrap extension-event-table" tabindex="0" aria-label="Extension event log"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Platform</th><th>Provider</th><th>Outcome</th><th>API response</th><th>Run ID</th><th>Event ID</th><th>Date &amp; time</th></tr></thead><tbody>${activity.map(a => `<tr><td><div class="cell-name">${esc(a.user_name || "Team member")}</div><div class="cell-sub">${esc(a.user_email || "")}</div></td><td>${a.candidate_name ? `<div class="cell-name">${esc(a.candidate_name)}</div>` : ""}<div class="cell-sub">${esc(a.candidate_id || "—")}</div></td><td>${esc(a.platform || a.source || "Unknown")}</td><td>${esc(a.provider || "—")}</td><td><span class="badge${a.enriched ? " accent" : ""}">${esc(a.status || (a.enriched ? "Enriched" : "Attempted"))}</span></td><td>${a.provider === "quick_sourcer" ? `<button class="btn small" data-extension-response="${esc(a.event_id)}">View response</button>` : "—"}</td><td><span class="event-ref" title="${esc(a.run_id || "—")}">${esc(a.run_id || "—")}</span></td><td><span class="event-ref" title="${esc(a.event_id || "—")}">${esc(a.event_id || "—")}</span></td><td>${a.used_at ? esc(new Date(a.used_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>`
         : emptyState("No events match these filters", "Try a different period or filter.", "fa-list")}
       ${pageCount > 1 ? `<div class="extension-pages"><button class="btn small" data-extension-page="${ext.activity_page - 1}"${ext.activity_page <= 1 ? " disabled" : ""}>Previous</button><span>Page ${ext.activity_page} of ${pageCount}</span><button class="btn small" data-extension-page="${ext.activity_page + 1}"${ext.activity_page >= pageCount ? " disabled" : ""}>Next</button></div>` : ""}
     </div>`;
   }
   let _analyticsReq = 0;
-  let _extensionAnalyticsReq = 0;
+
   function quickSourcerResponseSummary(data){
     const raw = data.api_response || {};
     const httpStatus = Number(raw.http_status || 0);
@@ -6332,213 +6443,187 @@
       adminModal("Quick Sourcer lookup details", errorState("Could not load API response", e.message || ""));
     }
   }
-  function extensionAnalyticsRequest(activeOrgId){
-    const params = new URLSearchParams({
-      days:String(extensionAnalyticsFilters.days),
-      team_id:extensionAnalyticsFilters.team_id,
-      member_id:extensionAnalyticsFilters.member_id,
-      platform:extensionAnalyticsFilters.platform,
-      provider:extensionAnalyticsFilters.provider,
-      outcome:extensionAnalyticsFilters.outcome,
-      page:String(extensionAnalyticsFilters.page),
-    });
-    if (activeOrgId) params.set("employer_id", activeOrgId);
-    if (extensionAnalyticsFilters.date_from) params.set("date_from", extensionAnalyticsFilters.date_from);
-    if (extensionAnalyticsFilters.date_to) params.set("date_to", extensionAnalyticsFilters.date_to);
-    return get(`/api/analytics/medhunt?${params}`).catch(e => ({
-      error:e.message, scope:activeOrgId ? "organization" : "personal",
+  function reportOverview(d){
+    const {pools, messaging, contacts, sourcing_runs:runs, medhunt:m={}} = d;
+    const stages = ATS_STAGES.map(stage => ({
+      label:dashStages[stage][0], color:dashStages[stage][1], value:pools.by_stage?.[stage] || 0
     }));
+    const pipeline = pools.shortlisted ? `<div class="viz-donut-wrap">
+      ${svgDonut(stages,{centerLabel:"pool entries"})}${vizLegend(stages)}</div>
+      <p class="report-foot">${pools.worked.toLocaleString()} entries (${pools.worked_pct}%) are past the Sourced stage.</p>` :
+      emptyState("No pool entries yet","Add candidates to a talent pool to see stage counts.","fa-layer-group");
+    const messages = messaging.sent || messaging.received || messaging.threads ? `
+      <div class="report-highlight"><strong>${messaging.threads.toLocaleString()}</strong> conversations</div>
+      ${hbars([{label:"Sent",value:messaging.sent,color:"#2466ec"},{label:"Received",value:messaging.received,color:"#12a69b"}])}
+      <button class="report-link" data-report="conversations">View conversations <i class="fas fa-arrow-right"></i></button>` :
+      emptyState("No messages yet","Sent and received messages will appear here.","fa-comments");
+    return `<div class="report-period"><h2>My activity</h2>
+      <select aria-label="Activity period" id="report-period">${[7,30,90,365].map(n=>`<option value="${n}" ${n===d.window_days?"selected":""}>Last ${n} days</option>`).join("")}</select></div>
+      ${workMetrics([["Contacts revealed",contacts.released_recent,"address-card",contacts.released_total.toLocaleString()+" all time"],
+        ["Extension checks",m.attempts_recent,"puzzle-piece"],["Enrichments",m.enriched_recent,"user-check",(m.enriched_total||0).toLocaleString()+" all time"],
+        ["SMS sent",m.sms_sent_recent,"comment-dots",`${m.sms_replies_recent || 0} replies · ${m.sms_assignments_recent || 0} assignments`]])}
+      <div class="viz-grid">
+        ${vizCard("My talent pipeline",pipeline,pools.pools+" owned "+(pools.pools===1?"pool":"pools")+" · Current")}
+        ${vizCard("In-app messages",messages,"All time")}
+      </div>
+      <div class="report-period"><h2>Sourcing totals</h2><span>All time</span></div>
+      ${workMetrics([["Sourcing runs",runs.runs,"magnifying-glass"],["Candidates ranked",runs.candidates_ranked,"users"],
+        ["Avg. run score",runs.runs ? runs.avg_match_score : null,"chart-simple"],["Saved searches",d.saved_searches,"bookmark"]])}`;
   }
-  function renderAnalyticsConversations(convo){
-    const rows = (convo && convo.conversations || []);
-    return rows.length ? `<div class="an-section"><h2>Conversations</h2>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>Contact</th><th>Stage</th><th>Sent</th><th>Received</th><th>Reply rate</th><th>Last activity</th></tr></thead>
-        <tbody>${rows.slice(0, 25).map(c => `<tr>
-          <td><div class="cell-name">${esc(c.candidate || "—")}</div></td>
-          <td>${c.ats_stage ? `<span class="badge">${esc(c.ats_stage)}</span>` : `<span class="cell-none">—</span>`}</td>
-          <td>${c.messages_sent}</td><td>${c.messages_received}</td>
-          <td>${Math.round((c.response_rate || 0) * 100)}%</td>
-          <td>${c.last_message_at ? esc(shortTime(c.last_message_at)) : "—"}</td>
-        </tr>`).join("")}</tbody></table></div></div>` : "";
-  }
-  function renderSourcingAnalytics(d){
-    const pools = d.pools, runs = d.sourcing_runs;
-    const msg = d.messaging, medhunt = d.medhunt || {attempts_recent:0};
-    const stages = pools.by_stage || {};
-    const poolSegs = POOL_STAGE_ORDER.map(s => ({
-      label:s.charAt(0).toUpperCase() + s.slice(1), value:stages[s] || 0, color:STAGE_COLORS[s]}));
-    const totalStaged = poolSegs.reduce((a, s) => a + s.value, 0);
-    const donutBody = totalStaged
-      ? `<div class="viz-donut-wrap">${svgDonut(poolSegs, {centerValue:totalStaged, centerLabel:"shortlisted"})}${vizLegend(poolSegs)}</div>`
-      : emptyState("No candidates shortlisted yet", "Add candidates to a talent pool to see your pipeline.", "fa-layer-group");
-    const outBody = (msg.sent || msg.received || msg.threads)
-      ? hbars([
-          {label:"Messages sent", value:msg.sent, color:VIZ_CAT[0]},
-          {label:"Messages received", value:msg.received, color:VIZ_CAT[1]},
-          {label:"Conversations", value:msg.threads, color:VIZ_CAT[2]}])
-      : emptyState("No outreach yet", "Message revealed candidates to start conversations.", "fa-paper-plane");
-    const respRate = msg.sent ? Math.round(100 * msg.received / msg.sent) : 0;
-    return `<div class="an-section"><h2>Your sourcing</h2><div class="viz-grid">
-        ${vizCard("Your talent-pool pipeline", donutBody, "where your shortlist sits")}
-        ${vizCard("Your outreach", outBody, msg.sent ? `${respRate}% reply rate` : "")}
-      </div><div class="an-grid" style="margin-top:14px">
-        ${stat(runs.runs, "Sourcing runs")}
-        ${stat(medhunt.attempts_recent, "MedHunt checks", `last ${d.window_days} days`)}
-        ${stat(runs.candidates_ranked.toLocaleString(), "Candidates ranked", `avg score ${runs.avg_match_score}`)}
-        ${stat(d.saved_searches, "Saved searches")}
-        ${stat(pools.worked_pct + "%", "Shortlist worked", `${pools.worked} past sourced`)}
-      </div></div>`;
-  }
-  async function loadExtensionAnalyticsOnly(){
-    const target = $("#analytics-extension");
-    if (!target) return;
-    const seq = ++_extensionAnalyticsReq;
-    target.classList.add("is-updating");
-    target.setAttribute("aria-busy", "true");
-    const activeOrgId = S.employer && S.employer.employer_id || "";
-    const ext = await extensionAnalyticsRequest(activeOrgId);
-    if (seq === _extensionAnalyticsReq && $("#page-analytics").classList.contains("active")) {
-      target.innerHTML = renderExtensionAnalytics(ext);
-      target.classList.remove("is-updating");
-      target.removeAttribute("aria-busy");
-    }
-  }
-  async function loadAnalytics(){
-    const seq = ++_analyticsReq;
-    const extensionSeq = ++_extensionAnalyticsReq;
-    const box = $("#analytics-panel");
-    const hadContent = !!box.querySelector(".an-section");
-    box.setAttribute("aria-busy", "true");
-    if (!hadContent) box.innerHTML = loading("Loading your activity...");
-    try {
-      if (!S.employer && isRecruiter()) {
-        const dashboard = await get("/api/employers/me/dashboard?summary_only=true").catch(() => null);
-        if (dashboard?.employer) S.employer = dashboard.employer;
-      }
-      const activeOrgId = S.employer && S.employer.employer_id || "";
-      if (extensionAnalyticsFilters.orgId !== activeOrgId) {
-        extensionAnalyticsFilters.orgId = activeOrgId;
-        extensionAnalyticsFilters.team_id = "";
-        extensionAnalyticsFilters.member_id = "";
-        extensionAnalyticsFilters.platform = "";
-        extensionAnalyticsFilters.provider = "";
-        extensionAnalyticsFilters.outcome = "";
-        extensionAnalyticsFilters.page = 1;
-      }
-      // Market = real supply/demand (impressive, populated); sourcing = this
-      // recruiter's own activity. The application funnel is intentionally not
-      // shown — with no submissions/applications yet it would be all zeros.
-      const convoPromise = get("/api/analytics/conversations").catch(() => null);
-      const extPromise = extensionAnalyticsRequest(activeOrgId);
-      let partialMarket = null, partialSourcing = null;
-      const showPartial = () => {
-        if (hadContent || seq !== _analyticsReq || !$("#page-analytics").classList.contains("active")) return;
-        const cards = [];
-        if (partialMarket) {
-          cards.push(stat(compactNum(partialMarket.providers.listable), "Providers", "screened & listable"));
-          cards.push(stat(partialMarket.jobs_active.toLocaleString(), "Open roles"));
-          cards.push(stat(partialMarket.providers.states, "States covered"));
-        }
-        if (partialSourcing) {
-          cards.push(stat(partialSourcing.contacts.released_total, "Contacts revealed"));
-          cards.push(stat(partialSourcing.pools.shortlisted, "Shortlisted"));
-          cards.push(stat(partialSourcing.sourcing_runs.runs, "Sourcing runs"));
-        }
-        if (!cards.length) return;
-        box.innerHTML = `<div class="an-section"><h2>At a glance</h2><div class="an-grid">${cards.join("")}</div></div>`
-          + (partialSourcing ? renderSourcingAnalytics(partialSourcing) : "")
-          + `<div class="an-section"><h2>Talent market</h2>${loading("Loading market figures…")}</div>`;
-      };
-      const marketPromise = get("/api/analytics/market");
-      const sourcingPromise = get("/api/analytics/sourcing?days=30&include_directory=false");
-      marketPromise.then(value => { partialMarket = value; showPartial(); }).catch(() => {});
-      sourcingPromise.then(value => { partialSourcing = value; showPartial(); }).catch(() => {});
-      const [mk, d] = await Promise.all([marketPromise, sourcingPromise]);
-      if (seq !== _analyticsReq || !$("#page-analytics").classList.contains("active")) return;
-      const P = mk.providers, pools = d.pools, runs = d.sourcing_runs, msg = d.messaging, con = d.contacts;
-      const medhunt = d.medhunt || {enriched_total:0, enriched_recent:0, attempts_recent:0};
-      const cn = compactNum;
-
-      const glance = `<div class="an-section"><h2>At a glance</h2><div class="an-grid">
-        ${stat(cn(P.listable), "Providers", "screened & listable", true)}
-        ${stat(mk.jobs_active.toLocaleString(), "Open roles", "live on the board")}
-        ${stat(P.states, "States covered")}
-        ${stat(con.released_total, "Contacts revealed", `${con.released_recent} in ${d.window_days} days`, true)}
-        ${stat(medhunt.enriched_total, "MedHunt enrichments", `${medhunt.enriched_recent} in ${d.window_days} days`, true)}
-        ${stat(pools.shortlisted, "Shortlisted", `${pools.pools} pool${pools.pools === 1 ? "" : "s"}`)}
-        ${stat(mk.credits.spent, "Credits spent", `${mk.credits.balance} remaining`)}
-      </div></div>`;
-
-      // --- Talent market (supply & demand) ---
-      const reachBody = `<div class="viz-gauge-wrap">${svgGauge(P.reachable_pct, {label: "reachable"})}
-        <div class="viz-side">
-          <div class="viz-fig"><b>${cn(P.listable)}</b><span>listable providers</span></div>
-          <div class="viz-fig"><b>${cn(P.reachable)}</b><span>have email or phone</span></div>
-        </div></div>`;
-      const supplyBody = mk.supply.length
-        ? hbars(mk.supply.map(x => ({label: x.label, value: x.count})), {fmt: cn})
-        : emptyState("No providers yet", "", "fa-user-doctor");
-      // Specialty demand as a composition donut (with an "Other" remainder).
-      const specSegs = mk.demand_specialty.map((x, i) => ({label: x.label, value: x.count, color: VIZ_CAT[i % 7]}));
-      const specShown = specSegs.reduce((a, s) => a + s.value, 0);
-      if (mk.jobs_active - specShown > 0)
-        specSegs.push({label: "Other", value: mk.jobs_active - specShown, color: "#c3d0e6"});
-      const specBody = mk.demand_specialty.length
-        ? `<div class="viz-donut-wrap">${svgDonut(specSegs, {centerValue: mk.jobs_active, centerLabel: "open roles"})}${vizLegend(specSegs)}</div>`
-        : emptyState("No open roles yet", "", "fa-briefcase");
-      const stateBody = mk.demand_state.length
-        ? hbars(mk.demand_state.map(x => ({label: x.label, value: x.count})))
-        : emptyState("No open roles yet", "", "fa-map-location-dot");
-      // Two circular charts on top (reach + specialty mix), two bar sets below
-      // (supply + state) — a balanced, scannable 2×2.
-      const marketGrid = `<div class="viz-grid">
-        ${vizCard("Directory reach", reachBody, "reachable share")}
-        ${vizCard("Open roles by specialty", specBody, `${mk.jobs_active} live roles`)}
-        ${vizCard("Talent supply", supplyBody, "providers by profession")}
-        ${vizCard("Open roles by state", stateBody, "top locations hiring")}
+  function reportMarket(mk){
+    const P = mk.providers, jobs = mk.jobs_active;
+    const specs = mk.demand_specialty.map((s,i)=>({label:s.label,value:s.count,color:VIZ_CAT[i%7]}));
+    const other = jobs - specs.reduce((n,s)=>n+s.value,0);
+    if (other > 0) specs.push({label:"Other or unspecified",value:other,color:"#b9c8e1"});
+    const bars = (items,color) => items.length ? hbars(items.map(s=>({label:s.label,value:s.count,color}))) :
+      emptyState("No results","No figures are available for this breakdown.","fa-chart-column");
+    const reach = P.listable ? `<div class="viz-gauge-wrap">${svgGauge(P.reachable_pct,{label:"with contact",color:"#0a9f92"})}
+      <div class="viz-side"><div class="viz-fig"><b>${P.listable.toLocaleString()}</b><span>Listable profiles</span></div>
+      <div class="viz-fig"><b>${P.reachable.toLocaleString()}</b><span>Email or phone on file</span></div></div></div>` :
+      emptyState("No provider profiles","Directory coverage will appear here.","fa-user-doctor");
+    return `<div class="report-period"><h2>Talent market</h2><span>Snapshot from ${esc(new Date(mk.market_refreshed_at).toLocaleString())}</span></div>
+      ${workMetrics([["Listable profiles",P.listable,"user-doctor"],["Open jobs",jobs,"briefcase"],["States + DC covered",P.states,"map-location-dot"],
+        ["My credit balance",mk.credits.balance,"coins",mk.credits.spent.toLocaleString()+" spent all time"]])}
+      <div class="viz-grid">
+        ${vizCard("Directory coverage",reach)}
+        ${vizCard("Open jobs by specialty",jobs ? `<div class="viz-donut-wrap">${svgDonut(specs,{centerLabel:"open jobs"})}${vizLegend(specs)}</div>` :
+          emptyState("No open jobs","","fa-briefcase"))}
+        ${vizCard("Top professions",bars(mk.supply,"#2368eb"))}
+        ${vizCard("Top states for open jobs",bars(mk.demand_state,"#0b9d92"))}
       </div>`;
-
-      box.innerHTML = glance
-        + `<div id="analytics-extension">${loading("Loading extension activity...")}</div>`
-        + `<div class="an-section"><h2>Talent market</h2>${marketGrid}<p class="team-note">Market totals updated ${esc(new Date(mk.market_refreshed_at).toLocaleString())}.</p></div>`
-        + renderSourcingAnalytics(d)
-        + `<div id="analytics-conversations"></div>`;
-      extPromise.then(ext => {
-        if (seq === _analyticsReq && extensionSeq === _extensionAnalyticsReq
-            && $("#page-analytics").classList.contains("active")) {
-          $("#analytics-extension").innerHTML = renderExtensionAnalytics(ext);
-        }
-      });
-      convoPromise.then(convo => {
-        if (seq === _analyticsReq && $("#page-analytics").classList.contains("active")) {
-          $("#analytics-conversations").innerHTML = renderAnalyticsConversations(convo);
-        }
-      });
-      $("#analytics-sub").textContent = `${cn(P.listable)} providers · ${mk.jobs_active} open roles · last ${d.window_days} days · updated ${new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"})} · refreshes every 30 sec`;
-      box.onchange = event => {
-        const field = event.target.dataset.extensionFilter;
-        if (!field) return;
-        extensionAnalyticsFilters[field] = field === "days" ? Number(event.target.value) : event.target.value;
-        if (field === "team_id") extensionAnalyticsFilters.member_id = "";
-        extensionAnalyticsFilters.page = 1;
-        loadExtensionAnalyticsOnly();
-      };
-      box.onclick = event => {
-        const responseButton = event.target.closest("[data-extension-response]");
-        if (responseButton){ openExtensionApiResponse(responseButton.dataset.extensionResponse); return; }
-        const button = event.target.closest("[data-extension-page]");
-        if (!button || button.disabled) return;
-        extensionAnalyticsFilters.page = Number(button.dataset.extensionPage);
-        loadExtensionAnalyticsOnly();
-      };
-    } catch(e) {
-      if (seq === _analyticsReq && $("#page-analytics").classList.contains("active")) {
-        if (!hadContent) box.innerHTML = errorState("Could not load analytics");
-        else toast("Could not refresh analytics.", {kind:"err"});
+  }
+  function reportConversations(data){
+    const threads = data.conversations || [];
+    const sent = threads.reduce((n,c)=>n+c.messages_sent,0);
+    const received = threads.reduce((n,c)=>n+c.messages_received,0);
+    const mutual = threads.filter(c=>c.messages_sent && c.messages_received).length;
+    return `${workMetrics([["Conversations",threads.length,"comments"],["Messages sent",sent,"paper-plane"],
+      ["Messages received",received,"inbox"],["Two-way conversations",mutual,"right-left"]])}
+      <div class="work-card work-pad"><div class="report-period"><h2>Conversation history</h2>
+        <label class="tp-search"><i class="fas fa-magnifying-glass"></i><input id="report-search" type="search" aria-label="Search conversations" placeholder="Search contacts or stages"></label></div>
+        ${threads.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Contact</th><th>Stage</th><th>Sent</th><th>Received</th><th>Last activity</th></tr></thead>
+          <tbody>${threads.map(c=>`<tr><td><button class="report-link" data-conversation="${esc(c.thread_id)}">${esc(c.candidate || "Open conversation")}</button></td>
+            <td>${c.ats_stage ? `<span class="badge">${esc(c.ats_stage)}</span>` : "—"}</td><td>${c.messages_sent}</td><td>${c.messages_received}</td>
+            <td>${c.last_message_at ? esc(shortTime(c.last_message_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>
+          <p id="report-none" hidden>No conversations match this search.</p>` :
+          emptyState("No conversations yet","Your threads will appear here.","fa-comments")}</div>`;
+  }
+  const reports = {overview:"#report-overview",market:"#report-market",website:"#website-lookups-report",
+    extension:"#analytics-extension",conversations:"#report-conversations"};
+  let reportTab = "overview", overviewDays = 30, reportOrg = "", reportSearch = "";
+  function enterAnalytics(){
+    const seq = ++_analyticsReq;
+    const panel = $("#analytics-panel");
+    reportTab = "overview";
+    reportSearch = "";
+    $("#report-nav [data-report=website]").hidden = true;
+    Object.values(reports).forEach(id=>$(id).replaceChildren());
+    panel.onclick = event => {
+      const el = event.target.closest("button");
+      if (!el || el.disabled) return;
+      if (el.dataset.report) return loadAnalytics(el.dataset.report);
+      if (el.dataset.conversation) return showPage("messages",{threadId:el.dataset.conversation});
+      if (el.dataset.extensionResponse) return openExtensionApiResponse(el.dataset.extensionResponse);
+      if (el.hasAttribute("data-work-retry")) return loadAnalytics();
+      if (el.dataset.extensionPage || el.dataset.websitePage){
+        const f = reportTab === "extension" ? extensionAnalyticsFilters : websiteLookupFilters;
+        f.page = Number(el.dataset.extensionPage || el.dataset.websitePage);
+        loadAnalytics();
       }
+      if (el.hasAttribute("data-reset-report")){
+        const f = reportTab === "extension" ? extensionAnalyticsFilters : websiteLookupFilters;
+        for (const k of Object.keys(f)) if (k !== "orgId") f[k] = k === "page" ? 1 : k === "days" ? 30 : "";
+        loadAnalytics();
+      }
+    };
+    panel.onchange = event => {
+      const input = event.target;
+      if (input.id === "report-period") {overviewDays = Number(input.value); return loadAnalytics();}
+      const key = input.dataset.extensionFilter || input.dataset.websiteFilter;
+      if (!key) return;
+      const f = input.dataset.extensionFilter ? extensionAnalyticsFilters : websiteLookupFilters;
+      f[key] = key === "days" ? Number(input.value) : input.value;
+      if (key === "days") f.date_from = f.date_to = "";
+      if (key === "team_id") f.member_id = "";
+      f.page = 1;
+      loadAnalytics();
+    };
+    $("#report-nav").onclick = e => {
+      const btn = e.target.closest("[data-report]");
+      if (btn) loadAnalytics(btn.dataset.report);
+    };
+    $("#report-refresh").onclick = () => loadAnalytics();
+    reportOrg = "";
+    const orgReady = (async () => {
+      const org = S.employer || (await get("/api/employers/me/dashboard?summary_only=true")).employer;
+      if (seq !== _analyticsReq) return;
+      reportOrg = org?.employer_id || "";
+      for (const f of [extensionAnalyticsFilters, websiteLookupFilters]){
+        if (f.orgId !== reportOrg){
+          Object.keys(f).forEach(k=>{f[k] = k === "page" ? 1 : k === "days" ? 30 : "";});
+          f.orgId = reportOrg;
+        }
+      }
+      if (!reportOrg) return;
+      const info = await get(`/api/employers/${reportOrg}/members`);
+      if (seq === _analyticsReq) $("#report-nav [data-report=website]").hidden = !["owner","admin"].includes(info.my_role);
+    })().catch(()=>{ if (seq === _analyticsReq) $("#report-nav [data-report=website]").hidden = true; });
+    panel.orgReady = orgReady;
+    loadAnalytics();
+  }
+  let reportRequest = 0;
+  async function loadAnalytics(tab=reportTab,quiet=false){
+    const seq = ++reportRequest, box = $("#analytics-panel"), target = $(reports[tab]);
+    const active = () => S.activePage === "analytics" && seq === reportRequest;
+    reportTab = tab;
+    $$("#report-nav button").forEach(b => b.setAttribute("aria-pressed",String(b.dataset.report === tab)));
+    Object.entries(reports).forEach(([key,selector])=>$(selector).hidden = key !== tab);
+    box.setAttribute("aria-busy","true");
+    $("#report-refresh").disabled = true;
+    if (!target.childElementCount) target.innerHTML = loading("Loading report…");
+    try {
+      let html;
+      if (tab === "overview") html = reportOverview(await get(`/api/analytics/sourcing?days=${overviewDays}&include_directory=false`));
+      else if (tab === "market") html = reportMarket(await get("/api/analytics/market"));
+      else if (tab === "conversations") html = reportConversations(await get("/api/analytics/conversations"));
+      else {
+        await box.orgReady;
+        if (!active()) return;
+        const ext = tab === "extension", f = ext ? extensionAnalyticsFilters : websiteLookupFilters;
+        const params = new URLSearchParams();
+        if (reportOrg) params.set("employer_id",reportOrg);
+        Object.entries(f).forEach(([k,v])=>{if (k !== "orgId" && v) params.set(k,v);});
+        const data = await get(`/api/analytics/${ext ? "medhunt" : "website-contact-lookups"}?${params}`);
+        html = ext ? renderExtensionAnalytics(data) : renderWebsiteLookupReport(data);
+      }
+      if (!active() || (quiet && box.contains(document.activeElement))) return;
+      target.innerHTML = html;
+      labelWorkTables(target);
+      const search = $("#report-search");
+      if (search && tab === "conversations"){
+        search.value = reportSearch;
+        search.oninput = () => {
+          reportSearch = search.value;
+          let found = 0;
+          target.querySelectorAll("tbody tr").forEach(row=>{
+            row.hidden = ![row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(reportSearch.trim().toLowerCase()));
+            if (!row.hidden) found++;
+          });
+          if ($("#report-none")) $("#report-none").hidden = found > 0;
+        };
+        search.oninput();
+      }
+      $("#analytics-sub").textContent = "Updated " + new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) + " · Refreshes every 30 seconds";
+    } catch(err) {
+      if (!active() || (quiet && box.contains(document.activeElement))) return;
+      $("#analytics-sub").textContent = "Report unavailable";
+      target.innerHTML = workError(err.status === 422 ? err.message : "Couldn’t load this report.") +
+        (["extension","website"].includes(tab) ? '<button class="tp-btn" data-reset-report>Clear filters</button>' : "");
     } finally {
-      if (seq === _analyticsReq) box.removeAttribute("aria-busy");
+      if (seq === reportRequest) {
+        box.removeAttribute("aria-busy");
+        $("#report-refresh").disabled = false;
+      }
     }
   }
 

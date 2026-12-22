@@ -416,6 +416,7 @@
       <div class="pd-caption"><button id="pd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Providers</div>
       <div class="dd-caption"><button id="dd-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i>Data</div>
       <div class="tp-caption"><button id="tp-home" type="button">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i><button type="button" id="tp-index">Talent Pools</button></div>
+      <div class="work-caption"><button type="button" data-page="dashboard">Dashboard</button><i class="fas fa-chevron-right" aria-hidden="true"></i><span>Organization</span><span>Analytics</span></div>
       <div class="dash-caption">Dashboard</div>
       <div class="top-actions">
         <button class="credit-chip" id="credit-chip" data-page="credits" title="Credits remaining"><i class="fas fa-coins"></i><b id="credit-balance">--</b></button>
@@ -890,16 +891,32 @@
       <div id="employer-jobs"></div>
     </section>
 
-    <section id="page-orgadmin" class="page">
-      <div class="section-head">
-        <div><h1>Organization</h1><p id="orgadmin-sub">Manage your organization, members and usage</p></div>
-      </div>
+    <section id="page-orgadmin" class="page work-page" aria-labelledby="org-title">
+      <header class="work-heading"><div><h1 id="org-title">Organization</h1>
+        <p id="orgadmin-sub">Manage your people, teams and services.</p></div>
+        <div id="org-actions"></div>
+      </header>
       <div id="orgadmin-panel"></div>
     </section>
-    <section id="page-analytics" class="page">
-      <div class="section-head"><div><h1>Analytics</h1><p id="analytics-sub">Your sourcing activity</p></div></div>
-      <div id="website-lookups-report"></div>
-      <div id="analytics-panel"></div>
+    <section id="page-analytics" class="page work-page" aria-labelledby="insight-title">
+      <header class="work-heading"><div><h1 id="insight-title">Analytics</h1>
+        <p id="analytics-sub">Track sourcing, outreach and hiring demand.</p></div>
+        <button class="tp-btn" id="report-refresh" type="button"><i class="fas fa-rotate" aria-hidden="true"></i>Refresh</button>
+      </header>
+      <nav id="report-nav" class="work-tabs" aria-label="Analytics reports">
+        <button data-report="overview" aria-pressed="true"><i class="fas fa-chart-pie"></i>Overview</button>
+        <button data-report="market"><i class="fas fa-chart-column"></i>Talent market</button>
+        <button data-report="extension"><i class="fas fa-puzzle-piece"></i>Extension</button>
+        <button data-report="website" hidden><i class="fas fa-globe"></i>Website lookups</button>
+        <button data-report="conversations"><i class="far fa-comments"></i>Conversations</button>
+      </nav>
+      <div id="analytics-panel">
+        <div id="report-overview"></div>
+        <div id="report-market" hidden></div>
+        <div id="analytics-extension" hidden></div>
+        <div id="website-lookups-report" hidden></div>
+        <div id="report-conversations" hidden></div>
+      </div>
     </section>
 
     <section id="page-calculator" class="page">
