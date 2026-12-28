@@ -954,15 +954,15 @@
       ]);
       const q = data.lookup_provider;
       const nf = n => Number(n || 0).toLocaleString();
-      box.innerHTML = (q ? statGroup("Quick Sourcer lookups · live", [
-        statCard("Requests sent now", nf(q.active), "Medhunt1 requests to Quick Sourcer"),
-        statCard("Waiting in Medhunt1", nf(q.queued), q.processing ? `${nf(q.processing)} extension lookups processing` : "extension lookups waiting"),
-        statCard("Medhunt1 worker limit", nf(q.concurrency_limit), "Not Quick Sourcer's available slots"),
+      box.innerHTML = (q ? statGroup("Experimental Hub requests · live", [
+        statCard("Requests sent now", nf(q.active), "Medhunt2 submissions and status checks"),
+        statCard("Waiting in Medhunt2", nf(q.queued), q.processing ? `${nf(q.processing)} extension lookups processing` : "extension lookups waiting"),
+        statCard("Medhunt2 worker limit", nf(q.concurrency_limit), "Configured queue workers"),
         statCard("Started in 5 minutes", nf(q.started_5m), q.search_pool ? `${q.search_pool} search pool` : ""),
         statCard("Completed in 5 minutes", nf(q.completed_5m)),
         statCard("Failed in 5 minutes", nf(q.failed_5m), q.configured ? "provider configured" : "provider not configured"),
-      ]) : errorState("Quick Sourcer provider metrics unavailable.", data.provider_error || ""))
-      + `<p class="muted small">Refreshes about every 5 seconds. These counts come from Medhunt1; Quick Sourcer's own capacity and queue are not available here. A free Medhunt1 worker does not guarantee a free slot at Quick Sourcer.</p>`
+      ]) : errorState("Experimental Hub metrics unavailable.", data.provider_error || ""))
+      + `<p class="muted small">Refreshes about every 5 seconds. Counts include Hub status checks. See Daily API activity for completed lookups by final provider.</p>`
       + (backfill.error ? errorState("Neon contact enrichment metrics unavailable.", backfill.error) : statGroup("Neon contact enrichment", [
         statCard("Contactless eligible", nf(backfill.eligible_contactless), backfill.schedule || ""),
         statCard("Waiting", nf(backfill.queued), `${nf(backfill.processing)} processing`),

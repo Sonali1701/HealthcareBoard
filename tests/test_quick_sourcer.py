@@ -136,3 +136,33 @@ class SummaryListTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExperimentalRouting(unittest.IsolatedAsyncioTestCase):
+    async def test_directory_uses_service_endpoint(self):
+        from unittest.mock import patch, AsyncMock
+        import httpx
+        with (patch.object(qs.settings, "quick_sourcer_enabled", True),
+              patch.object(qs.settings, "quick_sourcer_api_key", ""),
+              patch.object(qs.settings, "medhunt_api_base_url", "https://medhunt1.onrender.com/"),
+              patch.object(qs.settings, "medhunt_service_token", "fake-service"),
+              patch.object(qs.settings, "medhunt_lookup_base_url", ""),
+              patch.object(qs.httpx.AsyncClient, "request", new_callable=AsyncMock) as req):
+            self.assertTrue(qs.available())
+            self.assertFalse((await qs.fetch_candidate(25)).found)
+            req.assert_not_awaited()
+            req.return_value = httpx.Response(200, json={
+                "found": True, "summary": {"phones": ["2025550111"]}, "source": "apify_fallback"})
+            result = await qs.find("Alex Example", "Boston, MA")
+            req.assert_awaited_once_with("POST", "https://medhunt2.onrender.com/internal/halo/experimental-record",
+                                        headers={"X-Medhunt-Service-Token": "fake-service"},
+                                        json={"name": "Alex Example", "location": "Boston, MA"})
+            self.assertEqual((result.phone, result.source), ("2025550111", "apify_fallback"))
+            req.return_value = httpx.Response(200, json={"found": False})
+            self.assertFalse((await qs.find("Alex Example")).found)
+            req.return_value = httpx.Response(503, json={})
+            with self.assertRaises(qs.QuickSourcerError):
+                await qs.find("Alex Example")
+            self.assertEqual(req.await_count, 3)
+            self.assertTrue(all(c.args[1].endswith("/internal/halo/experimental-record")
+                                for c in req.await_args_list))

@@ -34,7 +34,8 @@ def _missing(column):
 def run_once() -> dict:
     if not window_open():
         return {"status": "outside_window", "queued": 0}
-    if not settings.medhunt_api_base_url or not settings.medhunt_service_token:
+    base, token = settings.medhunt_lookup_connection
+    if not base or not token:
         raise RuntimeError("MEDHUNT_API_BASE_URL and MEDHUNT_SERVICE_TOKEN are required")
 
     now = utcnow()
@@ -94,8 +95,8 @@ def run_once() -> dict:
         db.commit()
 
         response = httpx.post(
-            f"{settings.medhunt_api_base_url.rstrip('/')}/internal/halo/contact-backfill",
-            headers={"X-Medhunt-Service-Token": settings.medhunt_service_token},
+            f"{base}/internal/halo/contact-backfill",
+            headers={"X-Medhunt-Service-Token": token},
             json={"run_id": run_id, "profiles": profiles},
             timeout=30,
         )

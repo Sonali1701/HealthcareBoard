@@ -135,12 +135,8 @@ class MedhuntAssignment(BaseModel):
 
 def _medhunt_request(path: str, payload: dict, *, lookup_v2: bool = False) -> dict:
     base, token = settings.medhunt_api_base_url, settings.medhunt_service_token
-    if lookup_v2 and path == "/internal/halo/lookup-response":
-        # New queue events belong to Medhunt2. Leave legacy event and device routes alone.
-        if settings.medhunt_lookup_base_url:
-            base, token = settings.medhunt_lookup_base_url, settings.medhunt_lookup_service_token
-        elif (base or "").rstrip("/") == "https://medhunt1.onrender.com":
-            base = "https://medhunt2.onrender.com"
+    if (lookup_v2 and path == "/internal/halo/lookup-response") or path == "/internal/halo/api-monitor":
+        base, token = settings.medhunt_lookup_connection
     if not base or not token:
         raise HTTPException(503, "Medhunt backend connection is not configured")
     try:
