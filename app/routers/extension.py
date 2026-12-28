@@ -133,14 +133,21 @@ class MedhuntAssignment(BaseModel):
     recruiter_user_id: str = Field(min_length=1, max_length=80)
 
 
-def _medhunt_request(path: str, payload: dict) -> dict:
-    if not settings.medhunt_api_base_url or not settings.medhunt_service_token:
+def _medhunt_request(path: str, payload: dict, *, lookup_v2: bool = False) -> dict:
+    base, token = settings.medhunt_api_base_url, settings.medhunt_service_token
+    if lookup_v2 and path == "/internal/halo/lookup-response":
+        # New queue events belong to Medhunt2. Leave legacy event and device routes alone.
+        if settings.medhunt_lookup_base_url:
+            base, token = settings.medhunt_lookup_base_url, settings.medhunt_lookup_service_token
+        elif (base or "").rstrip("/") == "https://medhunt1.onrender.com":
+            base = "https://medhunt2.onrender.com"
+    if not base or not token:
         raise HTTPException(503, "Medhunt backend connection is not configured")
     try:
         response = httpx.post(
-            f"{settings.medhunt_api_base_url.rstrip('/')}{path}",
+            f"{base.rstrip('/')}{path}",
             json=payload,
-            headers={"X-Medhunt-Service-Token": settings.medhunt_service_token},
+            headers={"X-Medhunt-Service-Token": token},
             timeout=15,
         )
         response.raise_for_status()

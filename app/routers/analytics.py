@@ -338,6 +338,7 @@ def medhunt_extension_activity(
     source_checks: Counter[str] = Counter()
     source_not_found: Counter[str] = Counter()
     source_failed: Counter[str] = Counter()
+    by_provider = {}
     outcome_counts: Counter[str] = Counter()
     enriched_candidates: set[str] = set()
     daily: dict[str, dict] = {}
@@ -393,6 +394,18 @@ def medhunt_extension_activity(
             "not_found": 0, "failed": 0,
             "users": set(), "candidates_enriched": set(),
         })
+        # Count the final outcome only, including a fallback that used two providers.
+        route = str(meta.get("provider") or "Unknown").strip() or "Unknown"
+        split = by_provider.setdefault((day, route), {
+            "date": day, "provider": route, "checks": 0, "users": set(),
+            "success": 0, "not_found": 0, "failed": 0,
+            "candidates_enriched": set(),
+        })
+        split["users"].add(uid)
+        split["checks"] += 1
+        split[result] += 1
+        if enriched and candidate_id:
+            split["candidates_enriched"].add(candidate_id)
         daily_row["checks"] += 1
         if result != "success":
             daily_row[result] += 1
@@ -473,6 +486,11 @@ def medhunt_extension_activity(
             "users": len(row["users"]),
             "candidates_enriched": len(row["candidates_enriched"]),
         } for _, row in sorted(daily.items(), reverse=True)],
+        "provider_daily": [
+            {**entry, "users": len(entry["users"]),
+             "candidates_enriched": len(entry["candidates_enriched"])}
+            for _, entry in sorted(by_provider.items(), reverse=True)
+        ],
         "activity_total": len(activity),
         "activity_page": page,
         "activity_page_size": page_size,
@@ -492,7 +510,7 @@ def medhunt_extension_activity(
 @router.get("/medhunt/events/{event_id}/response")
 def medhunt_event_api_response(event_id: str, user: CurrentUser, db: DbSession,
                                employer_id: str | None = None):
-    """Fetch one saved Quick Sourcer response when a viewer opens an event."""
+    """Fetch the provider responses when a viewer opens an event."""
     from .extension import (MEDHUNT_ATTEMPT_ACTION, MEDHUNT_ENRICHED_ACTION,
                             _medhunt_request)
 
@@ -505,8 +523,11 @@ def medhunt_event_api_response(event_id: str, user: CurrentUser, db: DbSession,
     if not event:
         raise HTTPException(404, "Extension event not found")
     meta = event.meta or {}
-    if str(meta.get("provider") or "").casefold() != "quick_sourcer":
-        return {"available": False, "message": "This event did not use Quick Sourcer."}
+    provider = str(meta.get("provider") or "").casefold()
+    if provider not in {
+        "quick_sourcer", "experimental_hub", "apify_truepeoplesearch", "apify_fallback",
+    }:
+        return {"available": False, "message": "No provider response is available for this event."}
     recorded_status = str(meta.get("status") or "").strip().lower().replace("-", "_")
     event_status = ("found" if event.action == MEDHUNT_ENRICHED_ACTION else
                     "not_found" if recorded_status in {"not_found", "no_match"} else
@@ -520,11 +541,12 @@ def medhunt_event_api_response(event_id: str, user: CurrentUser, db: DbSession,
         return {"available": False, "lookup_status": event_status,
                 "message": "This event has no saved lookup reference."}
     try:
-        response = _medhunt_request("/internal/halo/lookup-response", {
+        payload = {
             "user_id": event.actor_user_id,
             "run_id": run_id,
             "candidate_id": candidate_id,
-        })
+        }
+        response = _medhunt_request("/internal/halo/lookup-response", payload, lookup_v2=provider != "quick_sourcer")
         if isinstance(response, dict) and not response.get("available"):
             return {**response, "lookup_status": response.get("lookup_status") or event_status}
         return response

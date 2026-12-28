@@ -424,6 +424,39 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
         self.assertEqual(detail["summary"]["checks"], 1)
         self.assertEqual(detail["provider_options"], ["quick_sourcer"])
 
+    def test_daily_api_breakdown_and_response_access(self):
+        cases = [("experimental_hub", "found"), ("apify_truepeoplesearch", "found"),
+                 ("apify_fallback", "found"), ("apify_fallback", "found"),
+                 ("apify_fallback", "failed"), ("apify_fallback", "not_found")]
+        for i, (provider, status) in enumerate(cases):
+            extension.record_medhunt_enrichment(extension.MedhuntEnrichmentEvent(
+                event_id=f"fallback_{i}", candidate_id="42", status=status,
+                provider=provider, source="indeed", run_id=f"batch-{i}"),
+                self.user, self.db, request())
+        data = analytics.medhunt_extension_activity(self.user, self.db, days=30)
+        self.assertEqual(data["summary"]["checks"], 6)
+        self.assertEqual(data["daily"][0]["enrichments"], 4)
+        self.assertEqual(sum(x["checks"] for x in data["provider_daily"]), 6)
+        split = next(x for x in data["provider_daily"] if x["provider"]=="apify_fallback")
+        self.assertEqual([split[k] for k in ("checks","success","not_found","failed","candidates_enriched")],
+                         [4,2,1,1,1])
+        filtered = analytics.medhunt_extension_activity(self.user, self.db, days=30, outcome="success")
+        self.assertEqual(filtered["summary"]["checks"],4)
+        with patch.object(extension, "_medhunt_request", return_value={"available":True,"apify":{"status":"found"}}) as upstream:
+            self.assertEqual(analytics.medhunt_event_api_response("fallback_3", self.user, self.db)["apify"]["status"], "found")
+            upstream.assert_called_once_with("/internal/halo/lookup-response", {
+                "user_id": self.user.user_id, "candidate_id":42, "run_id":"batch-3"}, lookup_v2=True)
+
+    def test_provider_response_route(self):
+        path = "/internal/halo/lookup-response"
+        with patch.object(extension.settings, "medhunt_api_base_url", "https://medhunt1.onrender.com"), \
+             patch.object(extension.settings, "medhunt_service_token", "fake"), \
+             patch.object(extension.settings, "medhunt_lookup_base_url", ""), \
+             patch.object(extension.httpx, "post") as post:
+            for v2, service in ((True, "medhunt2"), (False, "medhunt1")):
+                extension._medhunt_request(path, {}, lookup_v2=v2)
+                self.assertEqual(post.call_args.args[0], f"https://{service}.onrender.com{path}")
+
     def test_raw_response_is_fetched_only_when_own_event_is_opened(self):
         other = User(email="other@example.com", password_hash="x",
                      role=UserRole.recruiter, status=UserStatus.active)
@@ -447,7 +480,7 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
                     "user_id": self.user.user_id,
                     "run_id": "run-12345",
                     "candidate_id": 42,
-                })
+                }, lookup_v2=False)
                 with self.assertRaises(HTTPException) as forbidden:
                     analytics.medhunt_event_api_response(event_id, other, self.db)
                 self.assertEqual(forbidden.exception.status_code, 404)
