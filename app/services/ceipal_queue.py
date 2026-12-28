@@ -1,6 +1,7 @@
 """Durable, per-account CEIPAL duplicate checks and read-only recovery."""
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import time
@@ -62,11 +63,38 @@ class _ContinueLater(Exception):
     """Yield a long scan without charging a retry."""
 
 
+def _contact_keys(account, candidate):
+    """Durable comparison keys for a write that might not be searchable yet."""
+    values = [("email", ceipal._email_key(v)) for v in ceipal._values(candidate.get("emails"))]
+    values += [("phone", ceipal._phone_key(v)) for k in ("wireless_phones", "phones")
+               for v in ceipal._values(candidate.get(k))]
+    return sorted({hmac.digest(settings.jwt_secret.encode(), f"{account}:{kind}:{v}".encode(),
+                               "sha256").hex() for kind, v in values if v})
+
+
+class _HoldDuplicate(Exception):
+    pass
+
+
+def _guard_write(db, job, log, keys):
+    # Writes in this account are serialized. Keep the guard even after a
+    # confirmation ages out: an inconclusive search never permits a replay.
+    previous = db.execute(select(AuditLog.entity_id, AuditLog.meta["write_keys"]).join(
+        CeipalDelivery, CeipalDelivery.log_id == AuditLog.log_id
+    ).where(CeipalDelivery.account == job.account, CeipalDelivery.submitted.is_(True),
+            CeipalDelivery.id != job.id,
+            (AuditLog.entity_id == log.entity_id) | (AuditLog.meta["write_keys"].as_string().is_not(None))))
+    for candidate_id, prior in previous:
+        if (log.entity_id and candidate_id == log.entity_id) or set(keys).intersection(prior or []):
+            raise _HoldDuplicate()
+
+
 class _Progress:
-    def __init__(self, db, job, log):
+    def __init__(self, db, job, log, candidate):
         self.db = db
         self.job = job
         self.log = log
+        self.keys = _contact_keys(job.account, candidate)
         self.deadline = time.monotonic() + 15
 
     @property
@@ -96,11 +124,15 @@ class _Progress:
     def before_write(self, *, owner: str = ""):
         # Commit the point of no return BEFORE the network call. A crashed
         # worker leaves a verification job, never a second create attempt.
+        if self.job.submitted:
+            raise _HoldDuplicate()
+        _guard_write(self.db, self.job, self.log, self.keys)
+        self.log.meta = {**self.log.meta, "write_keys": self.keys}
         self.job.submitted = True
         self.job.cursor = 0
         self.job.failures = 0
         self.job.ready_at = utcnow() + timedelta(minutes=3)
-        self.log.meta = {**self.log.meta, "state": "verifying", "error": ""}
+        self.log.meta = {**self.log.meta, "state": "verifying", "error": "", "rate_limited": False}
         if owner:
             # Keep the recruiter's v2 ID hash for readback across restarts or account edits.
             self.log.meta["expected_owner_hash"] = hashlib.sha256(owner.encode()).hexdigest()
@@ -120,7 +152,7 @@ class _Progress:
             return
         self.log.meta = {**self.log.meta, "applicant_id": match["applicant_id"], "ownership_verified": False}
         if not refs and self.job.failures == 0:
-            raise ceipal.RetrySearch("CEIPAL applicant found. Waiting for recruiter ownership.")
+            raise ceipal.AwaitingReadback("CEIPAL applicant found. Waiting for recruiter ownership.")
         reason = "does not match the submitting recruiter" if refs else "is blank"
         raise ceipal.MedhuntCeipalError(f"CEIPAL applicant found, but ownership {reason}. Check the existing record.")
 
@@ -144,6 +176,8 @@ def _retry(db, job, log, error):
     delay = max(error.delay, min(300, 5 * 2 ** (job.failures - 1)))
     job.ready_at = utcnow() + timedelta(seconds=delay)
     log.meta = {**log.meta, "state": "verifying" if job.submitted else "retrying",
+                "rate_limited": "HTTP 429" in str(error),
+                "readback_wait": bool(job.submitted and isinstance(error, ceipal.AwaitingReadback)),
                 "error": f"{error} Next check in {int(delay)} seconds."}
 
 
@@ -154,13 +188,24 @@ def process_once(db, log_id=None):
 
 
 def _process_head(db, log_id):
-    # Only the oldest unfinished job of each account is eligible, even when
-    # it is locked or cooling down. Other accounts can still make progress.
+    # A committed, delayed verification can yield to independent work.
+    # A rate limit, in-flight POST or interrupted preflight still blocks the account.
     older = aliased(CeipalDelivery)
+    prior_log = aliased(AuditLog)
+    now = utcnow()
+    waiting = exists().where(prior_log.log_id == older.log_id,
+                             prior_log.meta["readback_wait"].as_boolean().is_(True))
+    cooling = aliased(CeipalDelivery)
+    cooldown_log = aliased(AuditLog)
     query = select(CeipalDelivery).where(
-        CeipalDelivery.ready_at <= utcnow(),
+        CeipalDelivery.ready_at <= now,
         ~exists().where(older.account == CeipalDelivery.account,
-                        older.ready_at.is_not(None), older.id < CeipalDelivery.id),
+                        older.ready_at.is_not(None), older.id < CeipalDelivery.id,
+                        ~((older.ready_at > now) & older.submitted.is_(True) &
+                          waiting)),
+        ~exists().where(cooling.account == CeipalDelivery.account, cooling.ready_at > now,
+                        cooldown_log.log_id == cooling.log_id,
+                        cooldown_log.meta["rate_limited"].as_boolean().is_(True)),
     )
     if log_id:
         query = query.where(CeipalDelivery.log_id == log_id)
@@ -168,6 +213,12 @@ def _process_head(db, log_id):
         query.order_by(CeipalDelivery.id).limit(1)
         .execution_options(populate_existing=True).with_for_update(skip_locked=True)
     )
+    if job and db.get_bind().dialect.name == "postgresql":
+        # A verification can become due while the next preflight is running.
+        if not db.scalar(text("SELECT pg_try_advisory_xact_lock(hashtext(:name))"),
+                         {"name": "halo-ceipal-search:" + job.account}):
+            db.rollback()
+            return False
     if not job:
         db.rollback()
         return False
@@ -183,8 +234,14 @@ def _process_head(db, log_id):
         # Resolve the submitting recruiter from Halo, never from applicant contact fields.
         candidate["recruiter_email"] = user.email
         ceipal.acquire_duplicate_locks(db, candidate, config)
-        result = ceipal.upload_candidate(candidate, config, progress=_Progress(db, job, log))
+        progress = _Progress(db, job, log, candidate)
+        if job.submitted and "write_keys" not in log.meta:
+            log.meta = {**log.meta, "write_keys": progress.keys}
+        result = ceipal.upload_candidate(candidate, config, progress=progress)
         _finish(db, job, log, result)
+    except _HoldDuplicate:
+        _finish(db, job, log, {"state": "needs_review",
+                               "error": "A prior submission shares this candidate or contact. No new write."})
     except _ContinueLater:
         job.ready_at = utcnow()
     except ceipal.RetrySearch as exc:
@@ -203,13 +260,16 @@ def _process_head(db, log_id):
     return True
 
 
-def deliver(db, candidate):
+def deliver(db, candidate, *, asynchronous=False):
     """Keep the synchronous response for ordinary calls. Queued work survives disconnects."""
     deadline = time.monotonic() + 85
     try:
         log_id = enqueue(db, candidate)
     except ceipal.MedhuntCeipalError as exc:
         raise HTTPException(503, str(exc)) from exc
+    if asynchronous:
+        # Medhunt polls the receipt separately. No worker is held for 85 seconds.
+        return {"state": "queued", "checked": False, "delivery_id": log_id}
     process_once(db, log_id)
     while True:
         meta = db.scalar(select(AuditLog.meta).where(AuditLog.log_id == log_id))

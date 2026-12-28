@@ -1213,7 +1213,45 @@ def medhunt_ceipal_candidate(body: MedhuntCeipalCandidate, request: Request, db:
     if not user.medhunt_ceipal_enabled:
         raise HTTPException(403, "This recruiter is not assigned to Ceipal")
     from ..services.ceipal_queue import deliver
+    if request.headers.get("prefer") == "respond-async":
+        return deliver(db, body.model_dump(), asynchronous=True)
     return deliver(db, body.model_dump())
+
+
+class CeipalReceipt(BaseModel):
+    user_id: str = Field(min_length=1, max_length=80)
+    candidate_id: str = Field(min_length=1, max_length=36)
+    delivery_id: str = Field(default="", max_length=36)
+
+
+class CeipalReceipts(BaseModel):
+    items: list[CeipalReceipt] = Field(min_length=1, max_length=100)
+
+
+@router.post("/medhunt/ceipal-receipts")
+def ceipal_receipts(body: CeipalReceipts, request: Request, db: DbSession):
+    """Read only. Never enqueue or call the ATS from this handler."""
+    supplied = request.headers.get("x-medhunt-service-token", "")
+    if not settings.medhunt_service_token or not hmac.compare_digest(supplied, settings.medhunt_service_token):
+        raise HTTPException(401, "Invalid Medhunt service token")
+    logs = db.scalars(select(AuditLog).where(
+        AuditLog.action == "medhunt_ceipal_delivery",
+        AuditLog.entity_id.in_({r.candidate_id for r in body.items}),
+        AuditLog.actor_user_id.in_({r.user_id for r in body.items}),
+    )).all()
+    results = []
+    for item in body.items:
+        matches = [row for row in logs if str(row.actor_user_id) == item.user_id
+                   and row.entity_id == item.candidate_id and (row.meta or {}).get("candidate_id") == item.candidate_id
+                   and (not item.delivery_id or item.delivery_id == str(row.log_id))]
+        if len(matches) != 1:
+            continue
+        log = matches[0]
+        results.append({"user_id": item.user_id, "candidate_id": item.candidate_id,
+                        "delivery_id": str(log.log_id), "created": log.created_at.timestamp(),
+                        **{k: log.meta[k] for k in ("state", "applicant_id", "checked", "resume_submitted")
+                           if k in log.meta}})
+    return {"items": results}
 
 
 @router.get("/medhunt/ceipal-deliveries")

@@ -81,13 +81,48 @@ class CeipalQueueTests(unittest.TestCase):
         self.db.close()  # discard all in-memory progress
         self.assertTrue(queue.process_once(self.db))
 
+    def test_missing_email_still_checks_phones(self):
+        self.candidate["emails"] = ["missing@example.invalid"]
+        log_id = queue.enqueue(self.db, self.candidate)
+        self.search.side_effect = [response(), response([{"mobile_number":"2025550100", "applicant_id":"55"}])]
+        self.assertTrue(queue.process_once(self.db))
+        self.assertEqual(self.state(log_id), "already_in_ceipal")
+        self.client.post.assert_not_called()
+
+    def test_unconfirmed_yields_and_duplicate_cannot_post(self):
+        first = queue.enqueue(self.db, self.candidate)
+        self.search.return_value = response()
+        queue.process_once(self.db)
+        self.assertEqual(self.state(first), "verifying")
+        self.db.close()
+        duplicate = queue.enqueue(self.db, {**self.candidate, "candidate_id":"2", "phones":["+1 202-555-0100"]})
+        self.assertTrue(queue.process_once(self.db))
+        self.assertEqual(self.state(duplicate), "needs_review")
+        self.client.post.assert_called_once()
+        other = queue.enqueue(self.db, {**self.candidate, "candidate_id":"3", "phones":["2025550102"]})
+        self.search.return_value = response([{"mobile_number":"2025550102","applicant_id":"3"}])
+        self.assertTrue(queue.process_once(self.db))
+        self.assertEqual(self.state(other), "already_in_ceipal")
+        self.search.return_value = response([{"mobile_number":"2025550100","applicant_id":"1","ownership":"owner-A"}])
+        self.resume(first)
+        self.assertEqual(self.state(first), "uploaded_to_ceipal")
+        self.client.post.assert_called_once()
+
+    def test_async_receipt_enqueue_once(self):
+        first = queue.deliver(self.db, self.candidate, asynchronous=True)
+        second = queue.deliver(self.db, self.candidate, asynchronous=True)
+        self.assertEqual(first["delivery_id"], second["delivery_id"])
+        self.assertEqual(first["state"], "queued")
+        self.client.post.assert_not_called()
+        self.search.assert_not_called()
+
     def test_pass_uses_halo_recruiter_and_source_ids_only_for_new_applicants(self):
         self.users.return_value = response([
             {"id": "CaseSensitive=", "email_id": " TEST@example.invalid ", "status": "Active"},
             {"id": "archived", "email_id": "test@example.invalid", "status": "Deleted"},
             {"id": "candidate", "email_id": "applicant@example.invalid", "status": "Active"},
         ])
-        self.candidate.update(emails=["applicant@example.invalid"], recruiter_email="applicant@example.invalid")
+        self.candidate.update(emails=["applicant@example.invalid"], phones=[], recruiter_email="applicant@example.invalid")
         log_id = queue.enqueue(self.db, self.candidate)
         self.search.side_effect = [response(), response([
             {"email": "applicant@example.invalid", "applicant_id": "42", "ownership": "other, CaseSensitive="}
@@ -208,7 +243,7 @@ class CeipalQueueTests(unittest.TestCase):
         found = httpx.Response(200, json={"count": 0, "results": [
             {"email": "example@example.invalid", "applicant_id": "42", "ownership": ""}
         ]})
-        self.search.side_effect = [response(), found, found]
+        self.search.side_effect = [response()] * 6 + [found, found]
         queue.process_once(self.db)
         self.assertEqual(self.state(log_id), "verifying")
         self.resume(log_id)
