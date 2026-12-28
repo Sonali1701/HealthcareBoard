@@ -6206,9 +6206,9 @@
     const teamOptions = (ext.team_options || []).map(t => option(t.team_id, t.name, current.team_id)).join("");
     const memberOptions = (ext.member_options || []).map(m => option(m.user_id, m.name || m.email || "Team member", current.member_id)).join("");
     const platformOptions = (ext.platform_options || ext.source_options || []).map(s => option(s, s, current.platform)).join("");
-    const providerOptions = (ext.provider_options || []).map(s => option(s, s, current.provider)).join("");
+    const providerOptions = (ext.provider_options || []).map(s => option(s, lookupProviderLabel(s), current.provider)).join("");
     const sourceBody = sources.length
-      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Platform</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Success rate</th></tr></thead><tbody>${sources.map(s => `<tr><td>${esc(s.source)}</td><td>${Number(s.checks).toLocaleString()}</td><td>${Number(s.enriched).toLocaleString()}</td><td>${Number(s.not_found || 0).toLocaleString()}</td><td>${Number(s.failed || 0).toLocaleString()}</td><td>${s.checks ? Math.round(100 * s.enriched / s.checks) : 0}%</td></tr>`).join("")}</tbody></table></div>`
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Platform</th><th>Total</th><th>Found</th><th>No contact</th><th>Failed</th><th>Found rate</th></tr></thead><tbody>${sources.map(s => `<tr><td>${esc(s.source)}</td><td>${Number(s.checks).toLocaleString()}</td><td>${Number(s.enriched).toLocaleString()}</td><td>${Number(s.not_found || 0).toLocaleString()}</td><td>${Number(s.failed || 0).toLocaleString()}</td><td>${s.checks ? Math.round(100 * s.enriched / s.checks) : 0}%</td></tr>`).join("")}</tbody></table></div>`
       : emptyState("No source activity", "Sources appear after an extension check.", "fa-puzzle-piece");
     const pageCount = Math.max(1, Math.ceil((ext.activity_total || 0) / (ext.activity_page_size || 50)));
     return `<div class="an-section"><h2>MedHunt extension analytics</h2>
@@ -6222,29 +6222,30 @@
         ${ext.scope === "organization" ? `<label>Member<select class="input" data-extension-filter="member_id">${option("", "All members", current.member_id)}${memberOptions}</select></label>` : ""}
         <label>Platform<select class="input" data-extension-filter="platform">${option("", "All platforms", current.platform)}${platformOptions}</select></label>
         <label>Lookup provider<select class="input" data-extension-filter="provider">${option("", "All providers", current.provider)}${providerOptions}</select></label>
-        <label>Outcome<select class="input" data-extension-filter="outcome">${option("", "All outcomes", current.outcome)}${option("success", "Success", current.outcome)}${option("not_found", "Not found", current.outcome)}${option("failed", "Failed", current.outcome)}</select></label>
+        <label>Outcome<select class="input" data-extension-filter="outcome">${option("", "All outcomes", current.outcome)}${option("success", "Found", current.outcome)}${option("not_found", "No contact", current.outcome)}${option("failed", "Failed", current.outcome)}</select></label>
       </div>
       ${(current.date_from || current.date_to) ? `<p class="team-note">Select both UTC dates for an exact range. Clear both to return to the rolling period.</p>` : ""}
       <div class="an-grid">
         ${stat(ex.users || 0, "People who used it")}
         ${stat(ex.checks || 0, "Total lookups")}
-        ${stat(ex.enrichments || 0, "Success", "usable contact found", true)}
-        ${stat(ex.not_found || 0, "Not found", "no usable contact found")}
+        ${stat(ex.enrichments || 0, "Found", "usable contact found", true)}
+        ${stat(ex.not_found || 0, "No contact", "no usable contact found")}
         ${stat(ex.failed || 0, "Failed", "errors or unclear results")}
         ${stat(ex.candidates_enriched || 0, "Unique candidates found", "successful lookups", true)}
         ${stat(ex.sms_sent || 0, "SMS sent", "period and member")}
         ${stat(ex.sms_replies || 0, "SMS replies", "period and member")}
         ${stat(ex.sms_assignments || 0, "Reply assignments", "period and member")}
       </div>
-      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active days · Total = Success + Not found + Failed</span></div>
-      ${days.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>People</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th></tr></thead><tbody>${days.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.users).toLocaleString()}</td><td>${Number(d.checks).toLocaleString()}</td><td>${Number(d.enrichments).toLocaleString()}</td><td>${Number(d.not_found || 0).toLocaleString()}</td><td>${Number(d.failed || 0).toLocaleString()}</td><td>${Number(d.candidates_enriched).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>`
+      <div class="team-head extension-detail-head"><h3>Daily activity</h3><span class="team-note">${days.length} active ${days.length===1?"day":"days"} · Total = Found + No contact + Failed</span></div>
+      ${days.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Date (UTC)</th><th>People</th><th>Total</th><th>Found</th><th>No contact</th><th>Failed</th><th>Unique candidates</th></tr></thead><tbody>${days.map(d => `<tr><td>${esc(d.date)}</td><td>${Number(d.users).toLocaleString()}</td><td>${Number(d.checks).toLocaleString()}</td><td>${Number(d.enrichments).toLocaleString()}</td><td>${Number(d.not_found || 0).toLocaleString()}</td><td>${Number(d.failed || 0).toLocaleString()}</td><td>${Number(d.candidates_enriched).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>`
         : emptyState("No extension activity in this period", "Try a longer period or different filters.", "fa-calendar-days")}
+      ${providerDailyTable(ext.provider_daily)}
       <div class="viz-grid extension-detail-grid">
         ${vizCard("Platform activity", sourceBody, "lookup results by platform")}
-        ${vizCard("User activity", members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Total</th><th>Success</th><th>Not found</th><th>Failed</th><th>Unique candidates</th><th>Last used</th></tr></thead><tbody>${members.map(m => `<tr><td><div class="cell-name">${esc(m.name || m.email || "Team member")}</div><div class="cell-sub">${esc(m.email || "")}</div></td><td>${Number(m.checks).toLocaleString()}</td><td>${Number(m.enriched).toLocaleString()}</td><td>${Number(m.not_found || 0).toLocaleString()}</td><td>${Number(m.failed || 0).toLocaleString()}</td><td>${Number(m.candidates_enriched).toLocaleString()}</td><td>${m.last_used_at ? esc(shortTime(m.last_used_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No extension use yet", "User activity will appear here.", "fa-users"), "who used MedHunt and when")}
+        ${vizCard("User activity", members.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Total</th><th>Found</th><th>No contact</th><th>Failed</th><th>Unique candidates</th><th>Last used</th></tr></thead><tbody>${members.map(m => `<tr><td><div class="cell-name">${esc(m.name || m.email || "Team member")}</div><div class="cell-sub">${esc(m.email || "")}</div></td><td>${Number(m.checks).toLocaleString()}</td><td>${Number(m.enriched).toLocaleString()}</td><td>${Number(m.not_found || 0).toLocaleString()}</td><td>${Number(m.failed || 0).toLocaleString()}</td><td>${Number(m.candidates_enriched).toLocaleString()}</td><td>${m.last_used_at ? esc(shortTime(m.last_used_at)) : "—"}</td></tr>`).join("")}</tbody></table></div>` : emptyState("No extension use yet", "User activity will appear here.", "fa-users"), "who used MedHunt and when")}
       </div>
       <div class="team-head extension-detail-head"><h3>Extension event log</h3><span class="team-note">${Number(ext.activity_total || 0).toLocaleString()} events</span></div>
-      ${activity.length ? `<p class="extension-scroll-hint">Scroll sideways to see the full event details.</p><div class="table-wrap extension-event-table" tabindex="0" aria-label="Extension event log; scroll sideways for more columns"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Platform</th><th>Provider</th><th>Outcome</th><th>API response</th><th>Run ID</th><th>Event ID</th><th>Date &amp; time</th></tr></thead><tbody>${activity.map(a => `<tr><td><div class="cell-name">${esc(a.user_name || "Team member")}</div><div class="cell-sub">${esc(a.user_email || "")}</div></td><td>${a.candidate_name ? `<div class="cell-name">${esc(a.candidate_name)}</div>` : ""}<div class="cell-sub">${esc(a.candidate_id || "—")}</div></td><td>${esc(a.platform || a.source || "Unknown")}</td><td>${esc(a.provider || "—")}</td><td><span class="badge${a.enriched ? " accent" : ""}">${esc(a.status || (a.enriched ? "Enriched" : "Attempted"))}</span></td><td>${a.provider === "quick_sourcer" ? `<button class="btn small" data-extension-response="${esc(a.event_id)}">View response</button>` : "—"}</td><td><span class="event-ref" title="${esc(a.run_id || "—")}">${esc(a.run_id || "—")}</span></td><td><span class="event-ref" title="${esc(a.event_id || "—")}">${esc(a.event_id || "—")}</span></td><td>${a.used_at ? esc(new Date(a.used_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>`
+      ${activity.length ? `<p class="extension-scroll-hint">Scroll sideways to see the full event details.</p><div class="table-wrap extension-event-table" tabindex="0" aria-label="Extension event log; scroll sideways for more columns"><table class="table"><thead><tr><th>Member</th><th>Candidate</th><th>Platform</th><th>Provider</th><th>Outcome</th><th>API response</th><th>Run ID</th><th>Event ID</th><th>Date &amp; time</th></tr></thead><tbody>${activity.map(a => `<tr><td><div class="cell-name">${esc(a.user_name || "Team member")}</div><div class="cell-sub">${esc(a.user_email || "")}</div></td><td>${a.candidate_name ? `<div class="cell-name">${esc(a.candidate_name)}</div>` : ""}<div class="cell-sub">${esc(a.candidate_id || "—")}</div></td><td>${esc(a.platform || a.source || "Unknown")}</td><td>${esc(lookupProviderLabel(a.provider))}</td><td><span class="badge${a.enriched ? " accent" : ""}">${esc(lookupOutcomeLabel(a.outcome || a.status))}</span></td><td>${["quick_sourcer","experimental_hub","apify_fallback","apify_truepeoplesearch"].includes(a.provider) ? `<button class="btn small" data-extension-response="${esc(a.event_id)}">View response</button>` : "—"}</td><td><span class="event-ref" title="${esc(a.run_id || "—")}">${esc(a.run_id || "—")}</span></td><td><span class="event-ref" title="${esc(a.event_id || "—")}">${esc(a.event_id || "—")}</span></td><td>${a.used_at ? esc(new Date(a.used_at).toLocaleString()) : "—"}</td></tr>`).join("")}</tbody></table></div>`
         : emptyState("No events match these filters", "Try a different period or filter.", "fa-list")}
       ${pageCount > 1 ? `<div class="extension-pages"><button class="btn small" data-extension-page="${ext.activity_page - 1}"${ext.activity_page <= 1 ? " disabled" : ""}>Previous</button><span>Page ${ext.activity_page} of ${pageCount}</span><button class="btn small" data-extension-page="${ext.activity_page + 1}"${ext.activity_page >= pageCount ? " disabled" : ""}>Next</button></div>` : ""}
     </div>`;
@@ -6295,18 +6296,57 @@
       action:"Try again later. If this repeats, ask an administrator to check the service logs.",
     };
   }
+  function lookupProviderLabel(key) {
+    return ({quick_sourcer:"Quick Sourcer", experimental_hub:"Experimental",
+      apify_truepeoplesearch:"Apify", apify_fallback:"Apify fallback"})[key] || key || "Unknown";
+  }
+
+  function lookupOutcomeLabel(key) {
+    return ({found:"Found", success:"Found", not_found:"No contact",
+      failed:"Failed"})[key] || key || "Unknown";
+  }
+
+  function providerDailyTable(rows) {
+    if (!rows?.length) return "";
+    const num = n => Number(n || 0).toLocaleString();
+    return `<div class="team-head extension-detail-head"><h3>Daily API activity</h3>
+      <span class="team-note">Each lookup counts once under its final provider.</span></div>
+      <div class="table-wrap" tabindex="0" aria-label="Daily API activity"><table class="table">
+        <thead><tr><th>Date (UTC)</th><th>Provider</th><th>People</th><th>Total</th><th>Found</th>
+        <th>No contact</th><th>Failed</th><th>Unique candidates</th></tr></thead>
+        <tbody>${rows.map(d => `<tr><td>${esc(d.date)}</td><td>${esc(lookupProviderLabel(d.provider))}</td>
+          <td>${num(d.users)}</td><td>${num(d.checks)}</td><td>${num(d.success)}</td>
+          <td>${num(d.not_found)}</td><td>${num(d.failed)}</td>
+          <td>${num(d.candidates_enriched)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
+  function lookupProviderDetails(data) {
+    const card = (label, status, record) => `<section class="lookup-response-summary">
+      <span class="lookup-response-eyebrow">${esc(label)}</span>
+      <h3>${esc(lookupOutcomeLabel(status))}</h3>
+      ${record && Object.keys(record).length ? `<details class="lookup-response-raw" open>
+        <summary>Saved response</summary><pre>${esc(JSON.stringify(record, null, 2))}</pre></details>` : "<p>No response data available.</p>"}
+    </section>`;
+    const hub = data.experimental, apify = data.apify;
+    return `<div class="lookup-response">${hub ? card("Experimental",hub.status,hub.response) : ""}
+      ${card("Apify",apify.status,apify.record)}</div>`;
+  }
   async function openExtensionApiResponse(eventId){
-    adminModal("Quick Sourcer lookup details", loading("Loading response..."));
+    adminModal("Lookup details", loading("Loading response..."));
     const orgId = S.employer && S.employer.employer_id || "";
     const params = orgId ? `?employer_id=${encodeURIComponent(orgId)}` : "";
     try {
       const data = await get(`/api/analytics/medhunt/events/${encodeURIComponent(eventId)}/response${params}`);
       if (!data.available){
         const failed = data.lookup_status === "failed";
-        adminModal("Quick Sourcer lookup details", emptyState(
+        adminModal("Lookup details", emptyState(
           failed ? "This lookup failed" : "No API response saved for this event",
           data.message || "The lookup event was recorded, but its API response is unavailable."
         ));
+        return;
+      }
+      if (data.apify) {
+        adminModal("Lookup details", lookupProviderDetails(data));
         return;
       }
       const summary = quickSourcerResponseSummary(data);
@@ -6314,7 +6354,7 @@
       const body = data.api_response == null ? "No HTTP response body" :
         typeof data.api_response === "string" ? data.api_response : JSON.stringify(data.api_response, null, 2);
       const technicalStatus = raw.http_status ? `HTTP ${esc(raw.http_status)}` : raw.exception ? esc(raw.exception) : "Saved response";
-      adminModal("Quick Sourcer lookup details", `<div class="lookup-response">
+      adminModal("Lookup details", `<div class="lookup-response">
         <div class="lookup-response-summary" role="status">
           <span class="lookup-response-eyebrow">${esc(data.lookup_status || "Lookup")} · ${technicalStatus}</span>
           <h3>${esc(summary.title)}</h3>
@@ -6328,7 +6368,7 @@
         </details>
       </div>`);
     } catch(e){
-      adminModal("Quick Sourcer lookup details", errorState("Could not load API response", e.message || ""));
+      adminModal("Lookup details", errorState("Could not load API response", e.message || ""));
     }
   }
   function extensionAnalyticsRequest(activeOrgId){

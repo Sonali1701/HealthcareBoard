@@ -198,6 +198,9 @@ class Settings(BaseSettings):
     # identical to MEDHUNT_HEALTHBOARD_SERVICE_TOKEN on the Medhunt service.
     medhunt_service_token: str = ""
     medhunt_api_base_url: str = ""
+    # Optional Medhunt2 lookup history. Keep existing messaging and backfill routes separate.
+    medhunt_lookup_base_url: str = ""
+    medhunt_lookup_service_token: str = ""
     contact_backfill_batch_size: int = 100
     contact_backfill_not_found_cooldown_days: int = 30
 
