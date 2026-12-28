@@ -1,24 +1,4 @@
-"""Quick Sourcer — external contact lookup for a provider we have no contact for.
-
-The directory is full of people we know by name, credential and city but have no
-way to reach: a résumé that never carried an email, an import whose phone column
-was empty. Quick Sourcer is a separate service (the Hub) that takes a name and a
-location, searches the public people-search sites for a match, and returns an
-email, a phone and an address.
-
-Two things about it shape this module:
-
-* **It is slow.** Behind the API a real browser opens and visits the source site,
-  so a search takes 30-90 seconds. Everything here is async so a lookup parks on
-  the socket instead of holding a worker thread, and the read timeout is generous
-  enough that a normal search is not cut off half way through.
-* **It answers with whichever site replied**, so the detailed `profile` block
-  changes shape between calls. We read the `summary` block instead, which the Hub
-  normalises to one fixed shape, and fall back to the flat top-level fields.
-
-Nothing is exposed until QUICK_SOURCER_API_KEY is set: with no key `available()`
-is False and no request is ever made.
-"""
+"""Halo directory searches via Medhunt2. Keep the existing ContactMatch contract."""
 from __future__ import annotations
 
 import logging
@@ -150,34 +130,33 @@ def parse_match(payload: Any) -> ContactMatch:
     )
 
 
-async def _request(method: str, path: str, *, json: dict | None = None) -> Any:
+async def _request(body: dict) -> Any:
     """One call to the Hub, with its failures translated into QuickSourcerError."""
     if not available():
         raise QuickSourcerError(
             "Contact lookup is not configured on this server.", status=503)
 
-    url = settings.quick_sourcer_base_url.rstrip("/") + path
-    headers = {"X-API-Key": settings.quick_sourcer_api_key.strip()}
+    base, token = settings.medhunt_lookup_connection
+    url = base + "/internal/halo/experimental-record"
+    headers = {"X-Medhunt-Service-Token": token}
     # Connect fast, read slowly: an unreachable host should fail in seconds, but a
     # search that has started needs the full window to finish.
     timeout = httpx.Timeout(settings.quick_sourcer_timeout, connect=10.0)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            res = await client.request(method, url, headers=headers, json=json)
+            res = await client.request("POST", url, headers=headers, json=body)
     except httpx.TimeoutException as exc:
         raise QuickSourcerError(
             "The contact lookup timed out. These searches take up to a minute and "
             "a half — try again in a moment.", status=504) from exc
     except httpx.HTTPError as exc:
-        logger.warning("quick sourcer unreachable: %s", exc)
+        logger.warning("Medhunt2 unreachable: %s", exc)
         raise QuickSourcerError(
             "Could not reach the contact lookup service.", status=502) from exc
 
-    if res.status_code == 404:
-        return None
     if res.status_code in (401, 403):
         # Our key, not the recruiter's problem — say so without leaking the key.
-        logger.error("quick sourcer rejected our API key (%s)", res.status_code)
+        logger.error("Medhunt2 rejected the service token (%s)", res.status_code)
         raise QuickSourcerError(
             "Contact lookup is misconfigured on this server.", status=503)
     if res.status_code >= 400:
@@ -188,7 +167,7 @@ async def _request(method: str, path: str, *, json: dict | None = None) -> Any:
                 detail = str(body.get("detail") or "")
         except ValueError:
             pass
-        logger.warning("quick sourcer error %s: %s", res.status_code, detail[:200])
+        logger.warning("Medhunt2 error %s: %s", res.status_code, detail[:200])
         raise QuickSourcerError(
             detail or "The contact lookup service returned an error.", status=502)
 
@@ -219,14 +198,9 @@ async def find(
     location = (location or "").strip()
     if location:
         body["location"] = location
-    if dedicated_ip:
-        body["dedicated_ip"] = True
-    return parse_match(await _request("POST", "/find", json=body))
+    return parse_match(await _request(body))
 
 
 async def fetch_candidate(candidate_id: int) -> ContactMatch:
-    """Re-read a person the Hub already found. Instant — nothing is searched."""
-    payload = await _request("GET", f"/candidates/{int(candidate_id)}")
-    if payload is None:                       # 404 — the Hub no longer has this id
-        return ContactMatch(found=False)
-    return parse_match(payload)
+    """Legacy IDs are not portable. The caller searches by name and location."""
+    return ContactMatch(found=False)

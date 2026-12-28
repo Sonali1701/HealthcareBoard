@@ -214,7 +214,7 @@ def _store_match(job_id: str, name: str, location: str, match) -> None:
             db.add(AuditLog(
                 actor_user_id=user.user_id, action=RELEASE_ACTION,
                 entity_type="profile", entity_id=profile.profile_id,
-                meta={"via": "quick_sourcer", "source": match.source,
+                meta={"via": match.source or "experimental_hub", "source": match.source,
                       "email_available": bool(profile.email),
                       "phone_available": bool(profile.phone)},
             ))

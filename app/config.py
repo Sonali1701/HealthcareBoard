@@ -198,7 +198,7 @@ class Settings(BaseSettings):
     # identical to MEDHUNT_HEALTHBOARD_SERVICE_TOKEN on the Medhunt service.
     medhunt_service_token: str = ""
     medhunt_api_base_url: str = ""
-    # Optional Medhunt2 lookup history. Keep existing messaging and backfill routes separate.
+    # Medhunt2 lookup routes. Messaging keeps its own connection.
     medhunt_lookup_base_url: str = ""
     medhunt_lookup_service_token: str = ""
     contact_backfill_batch_size: int = 100
@@ -245,10 +245,17 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
+    def medhunt_lookup_connection(self) -> tuple[str, str]:
+        if self.medhunt_lookup_base_url:
+            return self.medhunt_lookup_base_url.rstrip("/"), self.medhunt_lookup_service_token.strip()
+        base = self.medhunt_api_base_url.rstrip("/")
+        if base == "https://medhunt1.onrender.com":
+            base = "https://medhunt2.onrender.com"
+        return base, self.medhunt_service_token.strip()
+
+    @property
     def quick_sourcer_ready(self) -> bool:
-        """On only when switched on AND given a key — a missing key is off, not
-        an error, so nothing breaks in an environment that never configured it."""
-        return bool(self.quick_sourcer_enabled and self.quick_sourcer_api_key.strip())
+        return self.quick_sourcer_enabled and all(self.medhunt_lookup_connection)
 
     @property
     def is_production(self) -> bool:
