@@ -178,6 +178,27 @@ class MedhuntExtensionAuthTests(unittest.TestCase):
                                               "enriched": 1, "not_found": 0, "failed": 0}])
         self.assertEqual(detail["activity"][0]["candidate_id"], "42")
 
+    @patch.object(extension.settings, "medhunt_service_token", "test-service-token")
+    def test_receipts_require_service_auth_and_exact_reference(self):
+        query = extension.CeipalReceipts(items=[extension.CeipalReceipt(
+            user_id=self.user.user_id, candidate_id="42")])
+        with self.assertRaises(HTTPException):
+            extension.ceipal_receipts(query, request(), self.db)
+        def fetch():
+            return extension.ceipal_receipts(query, medhunt_service_request(), self.db)["items"]
+        for i in range(2):
+            self.db.add(extension.AuditLog(actor_user_id=self.user.user_id, action="medhunt_ceipal_delivery",
+                        entity_id="42", meta={"candidate_id":"42", "state":"queued","write_keys":["private"]}))
+            self.db.commit()
+            if not i:
+                first = fetch()[0]
+                self.assertNotIn("write_keys", first)
+        self.assertEqual(fetch(), [])
+        query.items[0].delivery_id = first["delivery_id"]
+        self.assertEqual(fetch(), [first])
+        query.items[0].user_id = "someone-else"
+        self.assertEqual(fetch(), [])
+
     @patch("app.services.medhunt_ceipal.upload_candidate", return_value={
         "state": "already_in_ceipal", "checked": True, "applicant_id": "app-42",
         "matched_by": ["email"],

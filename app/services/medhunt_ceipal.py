@@ -47,6 +47,10 @@ class RetrySearch(MedhuntCeipalError):
         self.delay = delay
 
 
+class AwaitingReadback(RetrySearch):
+    """No result yet for a submitted applicant. Other contacts may proceed."""
+
+
 def _check_limit(response: httpx.Response) -> None:
     if response.status_code == 429:
         _rate_limited(response.headers.get("Retry-After", ""))
@@ -394,14 +398,14 @@ def _find_existing_applicant(client: httpx.Client, token: str, candidate: dict,
         raise MedhuntCeipalError("Candidate needs an email or phone number for Ceipal upload.")
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     url = _api_url("getApplicantsList", configuration)
-    if emails:
-        queries = [("email", email) for email in emails]
-    else:
+    queries = [("email", email) for email in emails]
+    # A missed email must not hide an existing phone-only applicant.
+    if not emails or (progress and not progress.submitted and phones):
         # Check the supplied form of every number first. A match on a later
         # number should not require exhausting every format of earlier ones.
         raw_numbers = _values(candidate.get("wireless_phones")) + _values(candidate.get("phones"))
         formats = [_phone_search_values(raw) for raw in raw_numbers]
-        queries = list(dict.fromkeys(
+        queries += list(dict.fromkeys(
             ("mobileNumber", variant)
             for group in zip_longest(*formats) for variant in group if variant
         ))
@@ -600,7 +604,7 @@ def _create_applicant(client: httpx.Client, token: str, candidate: dict,
                 return str(existing["applicant_id"])
     # The write may have succeeded despite an unrecognizable response. The
     # Medhunt outbox will mark it indeterminate and will not create again.
-    raise RetrySearch("Ceipal applicant creation outcome is unconfirmed.")
+    raise AwaitingReadback("Ceipal applicant creation outcome is unconfirmed.")
 
 
 def _candidate_pass_url(configuration: dict | None = None) -> str:
@@ -806,7 +810,7 @@ def _create_candidate_pass_applicant(client: httpx.Client, token: str, candidate
             return str(existing["applicant_id"])
     if response is not None and response.is_error:
         raise _creation_failure(response)
-    raise RetrySearch("Ceipal Candidate Pass outcome is unconfirmed; check before retrying.")
+    raise AwaitingReadback("Ceipal Candidate Pass outcome is unconfirmed; check before retrying.")
 
 
 def _confirm_submission(client, token, candidate, configuration, progress):
@@ -828,7 +832,7 @@ def upload_candidate(candidate: dict, configuration: dict | None = None, *, prog
         if progress and progress.submitted:
             existing = _confirm_submission(client, token, candidate, configuration, progress)
             if not existing or not existing.get("applicant_id"):
-                raise RetrySearch("Ceipal submission is awaiting confirmation.")
+                raise AwaitingReadback("Ceipal submission is awaiting confirmation.")
             applicant_id = existing["applicant_id"]
         else:
             existing = _find_existing_applicant(client, token, candidate, configuration, progress=progress)
